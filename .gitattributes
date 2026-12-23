@@ -8,13 +8,13 @@
 *.bat  text eol=crlf
 *.ps1  text eol=crlf
 
-# Never diff or normalise these.
+# Images and programs
 *.ico binary
 *.png binary
 *.bin binary
 *.exe binary
 *.dll binary
 
-# Keep GitHub's language statistics about the application, not the prose.
+# Not counted in the language statistics
 docs/**    linguist-documentation
 examples/** linguist-documentation

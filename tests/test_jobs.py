@@ -1,4 +1,4 @@
-"""Turning queue rows into jobs, and the conflict policy that drops some."""
+"""Turning queue rows into jobs, and what happens when the output already exists."""
 
 from __future__ import annotations
 
@@ -25,8 +25,7 @@ def source(tmp_path: Path) -> Path:
 
 
 def test_every_row_becomes_a_job_and_skipping_waits_for_its_turn(source, tmp_path):
-    """Whether an output is already there is decided when the job starts
-    (`core.batch`), when earlier jobs have written theirs."""
+    """`core.batch` checks for the output when the job starts."""
     existing = tmp_path / "game.chd"
     existing.write_bytes(b"done")
     jobs = build_jobs([row(source, existing)], FormatSettings(on_conflict="skip"))
@@ -68,8 +67,6 @@ def test_a_row_without_a_format_is_dropped(source, tmp_path):
 
 
 def test_row_options_beat_the_format_defaults(source, tmp_path):
-    """A row's options came from a platform preset or an imported list, both of
-    which know more than a format-wide default does."""
     settings = FormatSettings(options={
         CompressionFormat.CHD: {"hunk_size": 0, "codecs": ["zstd"]},
     })
@@ -96,7 +93,6 @@ def test_each_format_gets_only_its_own_options(source, tmp_path):
 
 
 def test_the_row_carries_its_own_direction(source, tmp_path):
-    """A queue can hold a decrypt and a compress at the same time."""
     jobs = build_jobs(
         [row(source, tmp_path / "out.cue", mode=ConversionMode.DECOMPRESS)],
         FormatSettings())
@@ -138,11 +134,7 @@ def test_rows_keep_their_table_index(source, tmp_path):
     assert build_jobs(rows, FormatSettings())[0][0] == 3
 
 
-# ------------------------------------------------- writing onto an ES-DE card
-
 def test_a_card_destination_sends_the_result_to_its_platform_folder(tmp_path):
-    """The point of naming the card: a fresh download converts straight into
-    the folder the emulator reads, instead of a pile the user then sorts."""
     from aynthor.core.models import CompressionFormat, ConversionMode
     from aynthor.core.output import output_for
     from aynthor.core.settings import FormatSettings
@@ -181,8 +173,7 @@ def test_the_card_wins_over_a_plain_output_folder(tmp_path):
 
 
 def test_changing_a_row_format_drops_the_previous_format_options():
-    """`level` means 5 to DolphinTool and 9 to 7-Zip. Carrying the old value
-    across a format change archived at the wrong setting and said nothing."""
+    """Level 5 for DolphinTool isn't level 5 for 7-Zip."""
     from aynthor.core.models import CompressionFormat
     from aynthor.core.presets import PRESETS
 
@@ -202,12 +193,8 @@ def test_changing_a_row_format_drops_the_previous_format_options():
     assert rvz.options["level"] != seven.options["level"]
 
 
-# ------------------------------------------------ nothing reaches a tool relative
-
 def test_every_path_a_converter_gets_is_absolute(tmp_path, monkeypatch):
-    """The converters take files as positional arguments and none of them
-    supports `--`. A relative path is one rename away from being read as a
-    flag: a ROM called `-o` would reach chdman's command line as an option."""
+    """A ROM named `-o` would be read as an option."""
     from aynthor.core.jobs import build_jobs
     from aynthor.core.models import CompressionFormat, ConversionMode, QueueItem
     from aynthor.core.settings import FormatSettings
@@ -230,8 +217,6 @@ def test_every_path_a_converter_gets_is_absolute(tmp_path, monkeypatch):
         assert not str(job.output_path).startswith("-")
 
 
-# ------------------------------------ a list file must not choose a directory
-
 @pytest.mark.parametrize("hostile", [
     "../../../../Users/Public/Start Menu",
     "C:/Windows/Temp",
@@ -242,11 +227,7 @@ def test_every_path_a_converter_gets_is_absolute(tmp_path, monkeypatch):
     "",
 ])
 def test_a_grouping_name_cannot_escape_the_output_folder(tmp_path, hostile):
-    """`game_group` comes out of an imported list, which is a text file
-    somebody handed the user. Unreduced it chose where the converter wrote:
-    a relative name walked out, and on Windows an absolute one replaced the
-    output folder outright, because joining an absolute path discards
-    everything to its left."""
+    """`game_group` can come from an imported list."""
     from aynthor.core.models import CompressionFormat, ConversionMode
     from aynthor.core.output import output_for
     from aynthor.core.settings import FormatSettings
@@ -276,15 +257,12 @@ def test_an_ordinary_game_name_still_gets_its_folder(tmp_path):
 
 @pytest.mark.parametrize("reserved", ["CON", "NUL", "com1", "LPT9.txt"])
 def test_a_windows_device_name_is_not_used_as_a_folder(reserved):
-    """Opening one of these hangs or talks to hardware rather than a file."""
     from aynthor.core.output import safe_folder_name
 
     assert safe_folder_name(reserved).startswith("_")
 
 
 def test_two_rows_in_one_batch_cannot_claim_the_same_output(tmp_path: Path):
-    """A path an earlier row of the batch claimed counts as taken, even before
-    that row has written it, so "rename" really renames."""
     output = tmp_path / "Game.chd"
     claimed = {output}
     assert resolve_output_path(output, "rename", claimed) == tmp_path / "Game_1.chd"
@@ -292,9 +270,7 @@ def test_two_rows_in_one_batch_cannot_claim_the_same_output(tmp_path: Path):
 
 
 def test_overwrite_still_steps_aside_for_another_row_in_the_same_batch(tmp_path):
-    """Overwriting a file that was there before the batch is what the user
-    asked for. Overwriting what another row is about to write is losing a
-    game."""
+    """Only files from before the run may be overwritten."""
     output = tmp_path / "Game.chd"
     output.write_bytes(b"old")
     assert resolve_output_path(output, "overwrite", set()) == output
@@ -319,9 +295,6 @@ def test_a_device_row_knows_where_it_goes_on_the_device(tmp_path):
 
 
 def test_an_unknown_conflict_policy_falls_back_to_skip():
-    """It is read from the registry, and an unknown value used to fall through
-    to the final `return output`, which means overwrite -- the one outcome
-    that destroys a file."""
     from aynthor.core.jobs import conflict_policy
 
     assert conflict_policy("rename") == "rename"

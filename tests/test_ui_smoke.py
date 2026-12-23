@@ -1,22 +1,4 @@
-"""Build every window and check that it actually rendered something.
-
-Why this exists
-    A settings page shipped blank. Every option panel was constructed, wired up
-    and correct; they were also invisible, because the container they were
-    built in was a QStackedWidget and a stack hides every page but the current
-    one. Hiding is a flag that travels with the widget, so once the dialog
-    moved each panel onto its own page, all nine arrived hidden.
-
-    Nothing in a unit test would have caught that. The widgets existed, their
-    values were right, and no exception was raised. Only rendering catches it.
-
-    So these run against a real Qt application on the offscreen platform, and
-    assert what a screenshot would have shown: that each page has something on
-    it, and that the controls a format's panel declares are visible.
-
-    The rest of the suite stays free of Qt on purpose; this file is the one
-    exception and skips cleanly when PySide6 is not installed.
-"""
+"""The windows, built and rendered offscreen. The only test file that needs PySide6."""
 
 from __future__ import annotations
 
@@ -27,20 +9,20 @@ import pytest
 
 pytest.importorskip("PySide6", reason="UI smoke tests need PySide6")
 
-# Must be set before the first QApplication, and this module creates one.
+# Before the first QApplication.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-# Tells tests/conftest.py to leave before Qt's shutdown. Only this file may
-# import PySide6; the hook itself stays in conftest so the other jobs, which
-# do not install PySide6, never see an import.
+# For `pytest_sessionfinish` in conftest.py.
 os.environ["AYNTHOR_QT_TESTS"] = "1"
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QLabel,
     QLineEdit,
+    QPushButton,
     QSpinBox,
     QWidget,
 )
@@ -70,11 +52,7 @@ def _stop_qt_threads() -> None:
 
 
 def _release_widgets(app: QApplication) -> None:
-    """Schedule every top-level window for deletion while QApplication exists.
-
-    shiboken.delete on a live window access-violates. deleteLater is Qt's
-    own order, and processEvents runs it before the interpreter shuts down.
-    """
+    """Delete all windows while the QApplication still exists. Later, it crashes."""
     from PySide6.QtCore import QCoreApplication, QEvent
     from shiboken6 import isValid
 
@@ -86,16 +64,13 @@ def _release_widgets(app: QApplication) -> None:
         if isValid(widget):
             widget.hide()
             widget.deleteLater()
-    # processEvents does not flush DeferredDelete. Send it directly, or the
-    # window is still alive when the interpreter later destroys Qt.
+    # processEvents doesn't do this for deleteLater.
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def _shutdown_qt(app: QApplication) -> None:
-    """Drop SVG icons and windows while Qt is still intact.
-
-    The stylesheet points at SVG files. Qt frees those icon engines during
-    interpreter shutdown, and on Linux that segfaults after the tests pass.
+    """Free the windows and SVG icons before the interpreter exits, or Linux crashes after the
+    tests.
     """
     from PySide6.QtGui import QPixmapCache
     from shiboken6 import isValid
@@ -113,12 +88,7 @@ def _shutdown_qt(app: QApplication) -> None:
 
 @pytest.fixture(scope="module")
 def app(tmp_path_factory) -> QApplication:
-    """A Qt application whose saved settings go to a scratch directory.
-
-    Without this the window writes to the real registry or config file on the
-    machine running the tests, and a test that sets an output folder leaks it
-    into every later test and every later run.
-    """
+    """A QApplication that saves its settings in a temporary folder."""
     from PySide6.QtCore import QSettings
 
     from aynthor.ui import state
@@ -127,8 +97,7 @@ def app(tmp_path_factory) -> QApplication:
     scratch = tmp_path_factory.mktemp("settings")
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(scratch))
-    # Refuse to go on if the store still points anywhere else: clearing it is
-    # the next line, and on Windows "anywhere else" is the real registry.
+    # The next line clears the settings, so make sure they aren't the user's own.
     where = Path(state._store().fileName()).resolve()
     assert where.is_relative_to(scratch.resolve()), where
     state._store().clear()
@@ -141,7 +110,7 @@ def app(tmp_path_factory) -> QApplication:
 
 @pytest.fixture(autouse=True)
 def _clear_saved_settings(app):
-    """MainWindow.closeEvent persists settings; one test must not leak into the next."""
+    """Closing a window saves its settings."""
     from aynthor.ui import state
 
     state._store().clear()
@@ -155,7 +124,7 @@ def settings() -> FormatSettings:
 
 
 def test_human_size_uses_binary_units_without_rounding_gb_to_zero():
-    from aynthor.ui.queue_view import human_size
+    from aynthor.core.text import human_size
 
     assert human_size(6416917776) == "6.0 GB"
     assert human_size(1023) == "1023 B"
@@ -176,8 +145,6 @@ def visible_labels(page: QWidget) -> list[QLabel]:
     return [w for w in page.findChildren(QLabel) if w.isVisibleTo(page) and w.text()]
 
 
-# --------------------------------------------------------------- settings
-
 def open_settings(app, settings, presets, parent=None):
     from aynthor.ui.settings_dialog import SettingsDialog
 
@@ -188,7 +155,6 @@ def open_settings(app, settings, presets, parent=None):
 
 
 def test_every_settings_page_renders_something(app, settings, presets):
-    """The bug this file was written for: pages that exist but show nothing."""
     dialog = open_settings(app, settings, presets)
     blank = []
     for row in range(dialog.categories.count()):
@@ -202,7 +168,6 @@ def test_every_settings_page_renders_something(app, settings, presets):
 
 
 def test_format_pages_show_their_controls(app, settings, presets):
-    """A panel that declares options must have them on screen, not merely built."""
     from aynthor.core.formats import FORMAT_CATALOG
 
     dialog = open_settings(app, settings, presets)
@@ -238,6 +203,11 @@ def test_the_row_menu_opens_the_matching_settings_page(app, settings, presets):
     assert heading == "NSZ"
 
 
+def _open_page(dialog, title):
+    found, = dialog.categories.findItems(title, Qt.MatchFlag.MatchExactly)
+    dialog.categories.setCurrentItem(found)
+
+
 def test_everything_but_general_sits_under_an_optional_heading(app, settings, presets):
     dialog = open_settings(app, settings, presets)
     titles = [dialog.categories.item(row).text() for row in range(dialog.categories.count())]
@@ -245,7 +215,7 @@ def test_everything_but_general_sits_under_an_optional_heading(app, settings, pr
     heading = dialog.categories.item(1)
     assert heading.flags() == Qt.ItemFlag.NoItemFlags
 
-    dialog.show_page("General")
+    _open_page(dialog, "General")
     general = dialog.pages.currentWidget()
     dialog.categories.setCurrentRow(1)
     app.processEvents()
@@ -256,22 +226,19 @@ def test_everything_but_general_sits_under_an_optional_heading(app, settings, pr
 def test_saving_reports_only_the_pages_that_were_edited(app, settings, presets):
     dialog = open_settings(app, settings, presets)
     assert dialog.changed_formats() == set()
-    dialog.formats.panel(CompressionFormat.CHD).force_box.setChecked(True)
+    dialog.formats.panel(CompressionFormat.CHD).no_compression.setChecked(True)
     app.processEvents()
     assert dialog.changed_formats() == {CompressionFormat.CHD}
-    assert dialog.result_settings().options[CompressionFormat.CHD]["force"] is True
+    assert dialog.result_settings().options[CompressionFormat.CHD]["no_compression"] is True
     dialog.close()
 
 
-# ------------------------------------------------------------ presets page
-
 def test_settings_footer_does_not_cover_preset_controls(app, settings, presets):
-    """Save/Cancel used to paint over the CHD codec row on Platform presets."""
     from PySide6.QtWidgets import QCheckBox
 
     dialog = open_settings(app, settings, presets)
     dialog.resize(880, 620)
-    dialog.show_page("Platform presets")
+    _open_page(dialog, "Platform presets")
     app.processEvents()
     page = dialog.presets_page
     assert dialog.pages.currentWidget().isAncestorOf(page)
@@ -303,7 +270,6 @@ def test_presets_page_lists_every_platform(app, settings, presets):
 
 
 def test_selecting_a_platform_loads_its_real_values(app, settings, presets):
-    """PS2 must show zlib ticked and hunk 2048, not an empty panel."""
     dialog = open_settings(app, settings, presets)
     page = dialog.presets_page
     row = next(r for r in range(page.table.rowCount())
@@ -314,6 +280,30 @@ def test_selecting_a_platform_loads_its_real_values(app, settings, presets):
     assert panel.codec_boxes["zlib"].isChecked()
     assert panel.options()["hunk_size"] == 2048
     dialog.close()
+
+
+def test_a_preset_does_not_show_the_options_of_the_one_before(app, settings, presets):
+    """An option that isn't in the preset goes back to its default."""
+    presets.set_options("ps2", {**presets.get("ps2").options, "num_processors": 8})
+    dialog = open_settings(app, settings, presets)
+    page = dialog.presets_page
+    rows = {page.table.item(r, page.COL_PLATFORM).data(Qt.ItemDataRole.UserRole): r
+            for r in range(page.table.rowCount())}
+    page.table.setCurrentCell(rows["ps2"], 0)
+    assert page.panels.currentWidget().options()["num_processors"] == 8
+    page.table.setCurrentCell(rows["psx"], 0)
+    assert page.panels.currentWidget().options()["num_processors"] == 0
+    dialog.close()
+
+
+def test_a_saved_zip_shows_the_methods_of_a_zip(app):
+    from aynthor.ui.option_panels import SevenZipPanel
+
+    panel = SevenZipPanel(CompressionFormat.SEVEN_ZIP)
+    panel.load({"archive_type": "zip", "method": "BZip2", "level": 5})
+    assert panel.options() == {
+        "archive_type": "zip", "method": "BZip2", "level": 5, "solid": True, "threads": 0}
+    assert panel.method.findData("LZMA2") < 0
 
 
 def test_editing_a_preset_updates_the_summary_column(app, settings, presets):
@@ -330,10 +320,8 @@ def test_editing_a_preset_updates_the_summary_column(app, settings, presets):
     dialog.close()
 
 
-# ------------------------------------------------------------- main window
-
 def _named_folder(node, name: str):
-    """Find a folder node named `name` at or under `node`."""
+    """The folder named `name` at or below `node`."""
     if node is None:
         return None
     if node.text(0) == name:
@@ -357,13 +345,12 @@ def test_the_window_builds_and_starts_empty(app):
     window.show()
     app.processEvents()
     assert window.queue.rowCount() == 0
-    assert window.queue_card.isVisibleTo(window) is False
     assert window.start_button.isEnabled() is False
     window.close()
 
 
 def test_the_title_bar_carries_the_version(app):
-    """A bug report needs it, and nobody opens About to find it."""
+    """For bug reports."""
     from aynthor import __version__
     from aynthor.ui.main_window import MainWindow
 
@@ -384,11 +371,10 @@ def test_adding_files_fills_the_queue_and_the_summary(app, tmp_path):
     app.processEvents()
 
     assert window.queue.rowCount() == 3
-    assert window.queue_card.isVisibleTo(window) is True
     assert window.start_button.isEnabled() is True
     assert "3 files" in window.summary_label.text()
     names = {
-        window.queue.item(row, window.queue.COL_FILE).text().rsplit("/", 1)[-1]
+        window.queue.files()[row].text(window.queue.COL_FILE).rsplit("/", 1)[-1]
         for row in range(window.queue.rowCount())
     }
     assert names == {
@@ -398,7 +384,6 @@ def test_adding_files_fills_the_queue_and_the_summary(app, tmp_path):
 
 
 def test_a_zip_holding_an_iso_is_queued_as_the_iso(app, tmp_path):
-    """Selecting Game.zip used to queue 'compress to 7z', nesting the ISO."""
     import zipfile
 
     from aynthor.core.models import CompressionFormat
@@ -415,17 +400,16 @@ def test_a_zip_holding_an_iso_is_queued_as_the_iso(app, tmp_path):
     app.processEvents()
 
     assert window.queue.rowCount() == 1
-    row = window.queue.row_item(0)
+    row = window.queue.read(window.queue.files()[0])
     assert row.member == "Persona 4.iso"
     assert row.format is CompressionFormat.CHD
     assert row.platform == "ps2"
-    assert window.queue.item(0, window.queue.COL_FILE).text() == (
+    assert window.queue.files()[0].text(window.queue.COL_FILE) == (
         "Persona 4.zip [Persona 4.iso]")
     window.close()
 
 
 def test_switch_dlc_joins_the_base_game_tree(app, tmp_path):
-    """DLC packs named 'Elixir Set 1' used to become their own game folders."""
     from aynthor.ui.main_window import MainWindow
 
     folder = tmp_path / "switch"
@@ -446,20 +430,18 @@ def test_switch_dlc_joins_the_base_game_tree(app, tmp_path):
     app.processEvents()
 
     assert window.queue.rowCount() == 5
-    games = [node for node in window.queue._all_folders()
-             if window.queue._is_game_node(node)]
+    games = [node for node in window.queue.folders()
+             if window.queue.is_game(node)]
     assert len(games) == 1, [g.text(window.queue.COL_FILE) for g in games]
     assert "Ys VIII Lacrimosa of DANA" in games[0].text(window.queue.COL_FILE)
-    types = {window.queue.item(row, window.queue.COL_TYPE).text()
+    types = {window.queue.files()[row].text(window.queue.COL_TYPE)
              for row in range(window.queue.rowCount())}
     assert types == {"Base", "Update", "DLC"}
     window.close()
 
 
 def test_xci_without_a_title_id_keeps_the_nsp_update(app, tmp_path):
-    """The cart has no title id, so a family lookup cannot see it. The update
-    still has to land in the cart's folder, and that folder keeps the cart's
-    extension rather than becoming `.nsz`."""
+    """They can only be matched by name."""
     from aynthor.ui.main_window import MainWindow
 
     folder = tmp_path / "switch"
@@ -476,13 +458,13 @@ def test_xci_without_a_title_id_keeps_the_nsp_update(app, tmp_path):
     window._add([folder])
     app.processEvents()
 
-    games = [node for node in window.queue._all_folders()
-             if window.queue._is_game_node(node)]
+    games = [node for node in window.queue.folders()
+             if window.queue.is_game(node)]
     assert len(games) == 1, [g.text(window.queue.COL_FILE) for g in games]
     assert games[0].text(window.queue.COL_FILE).endswith(".xcz")
     parts = {
-        window.queue.item(row, window.queue.COL_FILE).text():
-            window.queue.item(row, window.queue.COL_TYPE).text()
+        window.queue.files()[row].text(window.queue.COL_FILE):
+            window.queue.files()[row].text(window.queue.COL_TYPE)
         for row in range(window.queue.rowCount())
     }
     assert parts["The Jackbox Party Pack 8.xci"] == "Base"
@@ -491,7 +473,6 @@ def test_xci_without_a_title_id_keeps_the_nsp_update(app, tmp_path):
 
 
 def test_the_part_cell_can_move_the_folder_onto_the_xci(app, tmp_path):
-    """Marking the cart as Base after it was read as DLC renames the tree to it."""
     from aynthor.core.switch import ContentType
     from aynthor.ui.main_window import MainWindow
 
@@ -510,24 +491,23 @@ def test_the_part_cell_can_move_the_folder_onto_the_xci(app, tmp_path):
 
     cart_row = next(
         row for row in range(window.queue.rowCount())
-        if window.queue.item(row, window.queue.COL_FILE).text() == cart)
-    assert window.queue.item(cart_row, window.queue.COL_TYPE).text() == "DLC"
-    window.queue.set_part([cart_row], ContentType.BASE.value)
+        if window.queue.files()[row].text(window.queue.COL_FILE) == cart)
+    assert window.queue.files()[cart_row].text(window.queue.COL_TYPE) == "DLC"
+    window.queue.set_part([window.queue.files()[cart_row]], ContentType.BASE)
     app.processEvents()
 
-    assert window.queue.item(cart_row, window.queue.COL_TYPE).text() == "Base"
-    games = [node for node in window.queue._all_folders()
-             if window.queue._is_game_node(node)]
+    assert window.queue.files()[cart_row].text(window.queue.COL_TYPE) == "Base"
+    games = [node for node in window.queue.folders()
+             if window.queue.is_game(node)]
     assert len(games) == 1
     assert games[0].text(window.queue.COL_FILE).endswith(".xcz")
-    parents = {window.queue.row_item(row).output.parent.name
+    parents = {window.queue.read(window.queue.files()[row]).output.parent.name
                for row in range(window.queue.rowCount())}
     assert parents == {games[0].text(window.queue.COL_FILE)}, parents
     window.close()
 
 
 def test_xci_base_keeps_nsp_update_and_dlc_in_same_folder(app, tmp_path):
-    """Base.xci/Base.xci must own same-game .nsp Update/DLC instead of inventing Base.nsp/."""
     from aynthor.core.models import ConversionMode
     from aynthor.ui.main_window import MainWindow
 
@@ -545,15 +525,15 @@ def test_xci_base_keeps_nsp_update_and_dlc_in_same_folder(app, tmp_path):
     window.settings.game_folders = True
     window._add([folder])
     app.processEvents()
-    window.queue.set_mode(list(range(window.queue.rowCount())), ConversionMode.MOVE)
+    window.queue.set_mode(window.queue.files(), ConversionMode.MOVE)
     app.processEvents()
 
     assert window.queue.rowCount() == 3
-    games = [node for node in window.queue._all_folders()
-             if window.queue._is_game_node(node)]
+    games = [node for node in window.queue.folders()
+             if window.queue.is_game(node)]
     assert len(games) == 1, [g.text(window.queue.COL_FILE) for g in games]
     assert games[0].text(window.queue.COL_FILE).endswith(".xci")
-    parents = {window.queue.row_item(row).output.parent.name
+    parents = {window.queue.read(window.queue.files()[row]).output.parent.name
                for row in range(window.queue.rowCount())}
     assert parents == {"Ys X Nordics.xci"}, parents
     window.close()
@@ -581,8 +561,8 @@ def test_cover_set_dlc_joins_base_without_title_ids(app, tmp_path):
     app.processEvents()
 
     assert window.queue.rowCount() == 4
-    games = [node for node in window.queue._all_folders()
-             if window.queue._is_game_node(node)]
+    games = [node for node in window.queue.folders()
+             if window.queue.is_game(node)]
     assert len(games) == 1, [g.text(window.queue.COL_FILE) for g in games]
     assert games[0].text(window.queue.COL_FILE).startswith(
         "The Legend of Heroes Trails of Cold Steel III")
@@ -610,8 +590,8 @@ def test_scene_named_dlc_packs_share_one_tree(app, tmp_path):
     app.processEvents()
 
     assert window.queue.rowCount() == 5
-    games = [node for node in window.queue._all_folders()
-             if window.queue._is_game_node(node)]
+    games = [node for node in window.queue.folders()
+             if window.queue.is_game(node)]
     assert len(games) == 1, [g.text(window.queue.COL_FILE) for g in games]
     assert "nordics" in games[0].text(window.queue.COL_FILE).casefold()
     window.close()
@@ -628,17 +608,17 @@ def test_the_becomes_cell_offers_the_formats_that_accept_the_file(app, tmp_path)
     window._add([tmp_path])
     app.processEvents()
 
+    from aynthor.ui import queue_menu
+
     menu = QMenu()
-    window.queue._add_format_actions(menu, 0, [0])
+    queue_menu.add_format_actions(window.queue, menu, window.queue.files()[:1])
     labels = [a.text() for a in menu.actions() if a.text()]
     window.close()
-    # A .cia can be compressed to ZCCI or decrypted; both must be offered.
     assert any(label.startswith("ZCCI") for label in labels)
     assert any(label.startswith("Decrypt 3DS") for label in labels)
 
 
 def test_an_already_compressed_file_arrives_as_an_expand(app, tmp_path):
-    """It used to arrive as "compress to CHD", whose output was its own input."""
     from aynthor.core.models import ConversionMode
     from aynthor.ui.main_window import MainWindow
 
@@ -651,24 +631,20 @@ def test_an_already_compressed_file_arrives_as_an_expand(app, tmp_path):
     app.processEvents()
 
     by_name = {
-        window.queue.item(row, window.queue.COL_FILE).text().rsplit("/", 1)[-1]: row
+        window.queue.files()[row].text(window.queue.COL_FILE).rsplit("/", 1)[-1]: row
         for row in range(window.queue.rowCount())
     }
     chd = by_name["Chrono Cross.chd"]
     iso = by_name["Metroid Prime.iso"]
 
-    assert window.queue.row_mode(chd) is ConversionMode.DECOMPRESS
-    assert window.queue.row_mode(iso) is ConversionMode.COMPRESS
-    # And the row says which way round it is, in this format's own verb.
-    assert window.queue.item(chd, window.queue.COL_BECOMES).text() == "Decompress"
-    # The output is a different file from the input, which is what was broken.
-    assert window.queue.row_item(chd).output != (tmp_path / "Chrono Cross.chd")
+    assert window.queue.read(window.queue.files()[chd]).mode is ConversionMode.DECOMPRESS
+    assert window.queue.read(window.queue.files()[iso]).mode is ConversionMode.COMPRESS
+    assert window.queue.files()[chd].text(window.queue.COL_BECOMES) == "Decompress"
+    assert window.queue.read(window.queue.files()[chd]).output != (tmp_path / "Chrono Cross.chd")
     window.close()
 
 
 def test_the_becomes_cell_names_the_container_it_will_write(app, tmp_path):
-    """It said ZCCI over a file that would be written as .zcia, and 7z / ZIP
-    over an arcade romset that would be written as .zip."""
     from aynthor.ui.main_window import MainWindow
 
     roms = tmp_path / "ROMs"
@@ -683,8 +659,8 @@ def test_the_becomes_cell_names_the_container_it_will_write(app, tmp_path):
     app.processEvents()
 
     shown = {
-        window.queue.item(row, window.queue.COL_FILE).text().rsplit("/", 1)[-1]:
-            window.queue.item(row, window.queue.COL_BECOMES).text()
+        window.queue.files()[row].text(window.queue.COL_FILE).rsplit("/", 1)[-1]:
+            window.queue.files()[row].text(window.queue.COL_BECOMES)
         for row in range(window.queue.rowCount())
     }
     window.close()
@@ -692,15 +668,10 @@ def test_the_becomes_cell_names_the_container_it_will_write(app, tmp_path):
     assert shown["Game.cia"] == "ZCIA"
     assert shown["Cart.3ds"] == "ZCCI"
     assert shown["Mario.sfc"] == "7Z"
-    # An arcade romset that is already a zip is queued, and says it has
-    # nothing to do rather than offering to overwrite itself.
     assert shown["sf2.zip"] == "Already done"
 
 
 def test_the_platform_cell_can_be_changed_and_moves_the_output(app, tmp_path):
-    """A fresh download sits in Downloads, not in a card's ps2 folder, so
-    nothing can be worked out from where it is. Naming the platform is what
-    tells the app which emulator will read the result."""
     from aynthor.core.settings import FormatSettings
     from aynthor.ui.main_window import MainWindow
 
@@ -716,12 +687,12 @@ def test_the_platform_cell_can_be_changed_and_moves_the_output(app, tmp_path):
     window._add([tmp_path / "Downloads"])
     app.processEvents()
 
-    window.queue.set_platform([0], "gc")
+    window.queue.set_platform([window.queue.files()[0]], "gc")
     app.processEvents()
 
-    assert window.queue.row_platform(0) == "gc"
-    assert window.queue.item(0, window.queue.COL_PLATFORM).text() == "GameCube"
-    assert window.queue.row_item(0).output.parent == card / "gc"
+    assert window.queue.read(window.queue.files()[0]).platform == "gc"
+    assert window.queue.files()[0].text(window.queue.COL_PLATFORM) == "GameCube"
+    assert window.queue.read(window.queue.files()[0]).output.parent == card / "gc"
     window.close()
 
 
@@ -764,10 +735,10 @@ def test_dropping_a_file_onto_a_folder_renames_the_primary(app, tmp_path):
     folder = _named_folder(window.queue.topLevelItem(0), "Final Fantasy VIII.chd")
     assert folder is not None
     file_node = window.queue.files()[0]
-    window.queue.place_under(file_node, folder)
+    window.queue._drop_rows([file_node], folder)
     app.processEvents()
 
-    item = window.queue.row_item(0)
+    item = window.queue.read(window.queue.files()[0])
     assert item.output.parent.name == "Final Fantasy VIII.chd"
     assert item.output.name == "Final Fantasy VIII.chd"
     assert file_node.parent() is folder
@@ -844,7 +815,6 @@ def test_empty_folders_stay_hidden_until_the_setting_is_on(app, tmp_path):
     app.processEvents()
 
     assert window.queue.topLevelItemCount() == 0
-    assert window.queue_card.isVisibleTo(window) is False
     window.close()
 
 
@@ -859,8 +829,10 @@ def test_the_platform_menu_offers_every_esde_folder(app, tmp_path):
     window._add([tmp_path / "game.iso"])
     app.processEvents()
 
+    from aynthor.ui import queue_menu
+
     menu = QMenu()
-    window.queue._add_platform_actions(menu, 0, [0])
+    queue_menu.add_platform_actions(window.queue, menu, window.queue.files()[:1])
     labels = []
     for action in menu.actions():
         submenu = action.menu()
@@ -875,13 +847,9 @@ def test_the_platform_menu_offers_every_esde_folder(app, tmp_path):
 
 
 def test_switching_format_does_not_carry_the_old_format_settings(app, tmp_path):
-    """A GameCube row is RVZ at level 5. Switched to another format it used to
-    keep every option it had, so `level` (5 to DolphinTool, 9 to 7-Zip)
-    silently followed it across. CHD is the switch the menu actually offers
-    for an ISO; it has no `level` at all, so the old keys must all be gone."""
     from aynthor.core.models import CompressionFormat
     from aynthor.ui.main_window import MainWindow
-    from aynthor.ui.queue_view import _ROLE_OPTIONS
+    from aynthor.ui.queue_cells import ROLE_OPTIONS
 
     roms = tmp_path / "ROMs" / "gc"
     roms.mkdir(parents=True)
@@ -892,12 +860,12 @@ def test_switching_format_does_not_carry_the_old_format_settings(app, tmp_path):
     window._add([tmp_path / "ROMs"])
     app.processEvents()
 
-    before = window.queue.item(0, window.queue.COL_FILE).data(_ROLE_OPTIONS)
+    before = window.queue.files()[0].data(window.queue.COL_FILE, ROLE_OPTIONS)
     assert before["level"] == 5
 
-    window.queue.set_format([0], CompressionFormat.CHD)
+    window.queue.set_format([window.queue.files()[0]], CompressionFormat.CHD)
     app.processEvents()
-    after = window.queue.item(0, window.queue.COL_FILE).data(_ROLE_OPTIONS)
+    after = window.queue.files()[0].data(window.queue.COL_FILE, ROLE_OPTIONS)
     window.close()
 
     assert after.get("level") != 5
@@ -907,25 +875,22 @@ def test_switching_format_does_not_carry_the_old_format_settings(app, tmp_path):
 
 def test_switching_theme_repaints_instead_of_leaving_half_the_window_behind(app):
     from aynthor.ui.main_window import MainWindow
-    from aynthor.ui.theme import Mode, apply_theme, is_dark
+    from aynthor.ui.theme import Mode, apply_theme
 
     window = MainWindow()
     window.show()
     apply_theme(app, Mode.LIGHT)
     window.queue.refresh_colours()
     app.processEvents()
-    assert is_dark() is False
     assert window.queue.palette().color(window.queue.backgroundRole()).lightness() > 200
 
     apply_theme(app, Mode.DARK)
     app.processEvents()
-    assert is_dark() is True
     assert window.queue.palette().color(window.queue.backgroundRole()).lightness() < 80
     window.close()
 
 
 def test_adding_a_file_offers_join_to_an_existing_disk_folder(app, tmp_path):
-    """Card already has the base; later content asks and joins that folder."""
     from aynthor.ui.main_window import MainWindow
 
     roms = tmp_path / "ROMs"
@@ -944,15 +909,7 @@ def test_adding_a_file_offers_join_to_an_existing_disk_folder(app, tmp_path):
     window._add([dlc])
     app.processEvents()
 
-    folders = [
-        window.queue.topLevelItem(i)
-        for i in range(window.queue.topLevelItemCount())
-    ]
-    game = next(
-        (f for f in folders if "Ys X Nordics" in f.text(window.queue.COL_FILE)),
-        None,
-    )
-    assert game is not None
+    [game] = [f for f in window.queue.folders() if window.queue.is_game(f)]
     assert game.text(window.queue.COL_FILE) == "Ys X Nordics.nsp"
     statuses = {
         game.child(i).text(window.queue.COL_STATUS)
@@ -978,20 +935,14 @@ def test_merging_one_game_tree_into_another_keeps_the_target_name(app, tmp_path)
     window._add([a, b])
     app.processEvents()
 
-    games = [
-        window.queue.topLevelItem(i)
-        for i in range(window.queue.topLevelItemCount())
-        if window.queue._is_game_node(window.queue.topLevelItem(i))
-    ]
-    assert len(games) >= 2
-    target, source = games[0], games[1]
+    target, source = [f for f in window.queue.folders() if window.queue.is_game(f)]
     target_name = target.text(window.queue.COL_FILE)
     window.queue.merge_game_folders(source, target)
     app.processEvents()
 
     assert target.text(window.queue.COL_FILE) == target_name
     assert target.childCount() >= 2
-    assert window.queue.indexOfTopLevelItem(source) < 0
+    assert [f for f in window.queue.folders() if window.queue.is_game(f)] == [target]
     window.close()
 
 
@@ -1014,12 +965,8 @@ def test_renaming_a_game_folder_renames_disk_too(app, tmp_path):
     window._add([extra])
     app.processEvents()
 
-    game = next(
-        window.queue.topLevelItem(i)
-        for i in range(window.queue.topLevelItemCount())
-        if "Old Title" in window.queue.topLevelItem(i).text(window.queue.COL_FILE)
-    )
-    assert window.queue.rename_game_folder(game, "New Title")
+    [game] = [f for f in window.queue.folders() if window.queue.is_game(f)]
+    assert window.queue.rename_game(game, "New Title")
     app.processEvents()
     assert game.text(window.queue.COL_FILE) == "New Title.nsp"
     assert (roms / "switch" / "New Title.nsp").is_dir()
@@ -1027,13 +974,12 @@ def test_renaming_a_game_folder_renames_disk_too(app, tmp_path):
     window.close()
 
 
-# ------------------------------------------------------------- setup guide
-
-def _guide(settings):
+def _guide(settings, devices=()):
     from aynthor.core.tools.manager import ToolsManager
     from aynthor.ui.welcome_dialog import WelcomeDialog
 
-    return WelcomeDialog(settings, ToolsManager())
+    return WelcomeDialog(settings, ToolsManager(), scanner=lambda: list(devices),
+                         lister=lambda *_: [])
 
 
 def test_the_setup_guide_has_three_steps_and_skip_is_remembered(app):
@@ -1054,7 +1000,7 @@ def test_the_setup_guide_has_three_steps_and_skip_is_remembered(app):
 
 def test_the_setup_guide_waits_for_a_roms_folder(app, tmp_path):
     from aynthor.ui import state
-    from aynthor.ui.welcome_dialog import Destination
+    from aynthor.ui.destination import Where
 
     roms = tmp_path / "ROMs"
     roms.mkdir()
@@ -1064,11 +1010,11 @@ def test_the_setup_guide_waits_for_a_roms_folder(app, tmp_path):
     dialog.next_page()
     app.processEvents()
     assert dialog.step_label.text() == "Step 2 of 3"
-    # The ROMs folder option is preselected for a new user, but no folder yet.
+    # The ROMs folder is preselected, but none has been chosen.
     assert not dialog.next_button.isEnabled()
     assert dialog.destination_hint.isVisible()
 
-    dialog.choose_destination(Destination.ROMS, roms)
+    dialog.choose_destination(Where.FOLDER, roms)
     assert dialog.next_button.isEnabled()
     dialog.next_page()
     assert dialog.next_button.text() == "Finish"
@@ -1079,32 +1025,32 @@ def test_the_setup_guide_waits_for_a_roms_folder(app, tmp_path):
 
 
 def test_picking_the_drive_finds_the_roms_folder_inside(app, tmp_path):
-    from aynthor.ui.welcome_dialog import Destination
+    from aynthor.ui.destination import Where
 
     (tmp_path / "ROMs" / "psx").mkdir(parents=True)
     settings = FormatSettings()
     dialog = _guide(settings)
-    dialog.choose_destination(Destination.ROMS, tmp_path)
+    dialog.choose_destination(Where.FOLDER, tmp_path)
     dialog.finish()
     assert Path(settings.esde_root) == (tmp_path / "ROMs").resolve()
 
 
 def test_the_setup_guide_starts_from_what_is_already_set(app, tmp_path):
-    from aynthor.ui.welcome_dialog import Destination
+    from aynthor.ui.destination import Where
 
     settings = FormatSettings(esde_root=str(tmp_path))
     dialog = _guide(settings)
     dialog.next_page()
-    assert dialog.selected_destination() is Destination.ROMS
+    assert dialog.selected_destination() is Where.FOLDER
     assert dialog.next_button.isEnabled()
 
-    dialog.choose_destination(Destination.BESIDE, tmp_path)
+    dialog.choose_destination(Where.BESIDE, tmp_path)
     dialog.finish()
     assert settings.esde_root == ""
 
 
 def test_the_setup_guide_keeps_a_chosen_keys_file(app, tmp_path):
-    from aynthor.ui.welcome_dialog import Destination
+    from aynthor.ui.destination import Where
 
     keys = tmp_path / "prod.keys"
     keys.write_text("x")
@@ -1112,7 +1058,7 @@ def test_the_setup_guide_keeps_a_chosen_keys_file(app, tmp_path):
     dialog = _guide(settings)
     dialog.choose_keys(keys)
     assert str(tmp_path) in dialog.keys_status.text()
-    dialog.choose_destination(Destination.BESIDE, tmp_path)
+    dialog.choose_destination(Where.BESIDE, tmp_path)
     dialog.finish()
     assert settings.keys_path == str(keys)
 
@@ -1132,8 +1078,6 @@ def test_the_bottom_bar_says_where_games_will_go(app, tmp_path):
 
 
 def test_skipped_files_are_counted_where_they_can_be_seen(app, tmp_path):
-    """A folder of files the app cannot use used to leave the window looking
-    unchanged, with the reasons in a closed log."""
     import zipfile
 
     from aynthor.ui.main_window import MainWindow
@@ -1153,8 +1097,6 @@ def test_skipped_files_are_counted_where_they_can_be_seen(app, tmp_path):
     assert window.log_view.isVisible()
     window.close()
 
-
-# ------------------------------------------------------------ before start
 
 def _problem(kind, rows=(1,), tools=()):
     from aynthor.core.preflight import Problem
@@ -1277,12 +1219,10 @@ def test_skipped_rows_say_so_and_do_not_run(app, tmp_path, monkeypatch):
     window._start()
 
     assert window._runner is None
-    assert window.queue.item(0, window.queue.COL_STATUS).text() == "Skipped"
+    assert window.queue.files()[0].text(window.queue.COL_STATUS) == "Skipped"
     assert "every file was skipped" in window.log_view.toPlainText()
     window.close()
 
-
-# ---------------------------------------------------- failures and the end
 
 def test_the_failure_window_offers_the_fix_and_keeps_the_raw_text_aside(app):
     from aynthor.core.explain import Explanation, Fix
@@ -1352,57 +1292,36 @@ def test_the_end_of_a_batch_reads_as_sentences():
 
 
 def test_a_finished_batch_shows_the_summary_without_blocking(app, tmp_path):
-    from aynthor.ui.main_window import MainWindow
+    from aynthor.ui.finish_dialog import FinishDialog
+    from aynthor.ui.main_window import MainWindow, _Run
 
     window = MainWindow()
     window.show()
     window.settings.esde_root = str(tmp_path)
-    window._ok_count = 2
-    window._failed_count = 1
-    window._saved_bytes = 1024 * 1024
+    window._run = _Run(ok=2, failed=1, saved=1024 * 1024)
     window._on_all_finished()
     app.processEvents()
 
-    dialog = window._finish_dialog
+    dialog = window.findChild(FinishDialog)
     assert dialog is not None and dialog.isVisible()
     assert dialog.failures_button is not None and dialog.folder_button is not None
     assert dialog.body.text().startswith("2 games done. You saved 1.0 MB.")
+    for button in dialog.findChildren(QPushButton):
+        assert button.width() >= button.sizeHint().width(), button.text()
     dialog.reject()
     window.close()
 
 
 def test_a_cancelled_batch_ends_without_a_summary(app):
+    from aynthor.ui.finish_dialog import FinishDialog
     from aynthor.ui.main_window import MainWindow
 
     window = MainWindow()
-    window._cancelled = True
+    window._run.cancelled = True
     window._on_all_finished()
-    assert window._finish_dialog is None
+    assert window.findChild(FinishDialog) is None
     window.close()
 
-
-def test_the_compact_strip_has_room_for_its_buttons(app, tmp_path):
-    """The empty-queue spacing used to stay behind once the queue filled,
-    pushing the Add buttons out of the bottom of the strip."""
-    from aynthor.ui.main_window import MainWindow
-
-    (tmp_path / "ps2").mkdir()
-    (tmp_path / "ps2" / "game.iso").write_bytes(b"\0" * 2048)
-    window = MainWindow()
-    window.resize(1040, 660)
-    window.show()
-    assert window.drop_zone.steps.isVisible()
-    window._add([tmp_path / "ps2"])
-    app.processEvents()
-
-    zone = window.drop_zone
-    assert not zone.steps.isVisible() and not zone.intro.isVisible()
-    bottom = zone.buttons.geometry().bottom()
-    assert bottom <= zone.contentsRect().bottom(), (bottom, zone.contentsRect())
-    window.close()
-
-
-# ------------------------------------------------------------- icons
 
 def test_every_icon_draws_in_both_themes(app):
     from aynthor.ui import icons
@@ -1412,15 +1331,14 @@ def test_every_icon_draws_in_both_themes(app):
         for mode in (Mode.LIGHT, Mode.DARK):
             apply_theme(app, mode)
             for name in icons.names():
-                assert not icons.pixmap(name, "text", 24).isNull(), name
-                assert not icons.icon(name, "accentText").isNull(), name
+                button = QPushButton("Text")
+                icons.set_button_icon(button, name)
+                assert not button.icon().isNull(), name
     finally:
         apply_theme(app, Mode.DARK)
 
 
 def test_a_leftover_window_is_destroyed_while_qt_is_alive(app):
-    """A window still alive at process exit is freed after QApplication on Linux,
-    and that segfaults once pytest has already printed the passing summary."""
     from PySide6.QtWidgets import QWidget
     from shiboken6 import isValid
 
@@ -1436,33 +1354,19 @@ def test_a_leftover_window_is_destroyed_while_qt_is_alive(app):
 
 
 def test_the_icon_cache_keeps_png_bytes(app):
-    """The cache lives until the interpreter exits, after QApplication is gone.
-
-    A cached pixmap or image is freed at that point, and freeing one then
-    segfaults on Linux after these tests have already passed.
-    """
+    """A cached pixmap would be freed after the QApplication, which crashes on Linux."""
     from aynthor.ui import icons
 
-    cached = icons._png(icons._svg("play"), "#111111", 16)
+    cached = icons._png(icons._svg("tools"), "#111111", 16)
     assert isinstance(cached, bytes)
     assert cached.startswith(b"\x89PNG")
-
-
-def test_the_logo_draws_large_and_small(app):
-    from aynthor.ui import icons
-    from aynthor.ui.theme import app_icon
-
-    assert not icons.logo(40).isNull()
-    assert not icons.logo(16).isNull()
-    sizes = {size.width() for size in app_icon().availableSizes()}
-    assert {16, 32, 256} <= sizes
 
 
 def test_a_misspelt_icon_name_fails_loudly(app):
     from aynthor.ui import icons
 
     with pytest.raises(FileNotFoundError):
-        icons.icon("no-such-icon")
+        icons.set_button_icon(QPushButton(), "no-such-icon")
 
 
 def test_a_clean_batch_ends_with_the_success_summary(app, tmp_path):
@@ -1475,8 +1379,6 @@ def test_a_clean_batch_ends_with_the_success_summary(app, tmp_path):
     assert dialog.folder_button is not None
     dialog.close()
 
-
-# ----------------------------------------------------------------- dialogs
 
 def test_the_tools_window_lists_every_installable_tool(app):
     from aynthor.core.tools.manifest import INSTALLABLE
@@ -1516,11 +1418,10 @@ def test_the_update_dialog_refuses_a_release_with_no_checksum(app):
     message = dialog.status.text()
     dialog.close()
     assert enabled is False
-    assert "verifiable" in message
+    assert "checksum" in message
 
 
 def test_move_realigns_game_folder_extension_from_nsz_to_nsp(app, tmp_path):
-    """Becomes Move writes .nsp; the tree folder must not stay labelled .nsz."""
     import zipfile
 
     from aynthor.core.models import ConversionMode
@@ -1538,17 +1439,16 @@ def test_move_realigns_game_folder_extension_from_nsz_to_nsp(app, tmp_path):
     window._add([archive])
     app.processEvents()
 
-    games = [n for n in window.queue._all_folders() if window.queue._is_game_node(n)]
+    games = [n for n in window.queue.folders() if window.queue.is_game(n)]
     assert len(games) == 1
     assert games[0].text(window.queue.COL_FILE).endswith(".nsz")
 
-    rows = list(range(window.queue.rowCount()))
-    window.queue.set_mode(rows, ConversionMode.MOVE)
+    window.queue.set_mode(window.queue.files(), ConversionMode.MOVE)
     app.processEvents()
 
     assert games[0].text(window.queue.COL_FILE).endswith(".nsp")
     assert games[0].text(window.queue.COL_BECOMES) == "Move"
-    assert window.queue.row_item(0).output.suffix.lower() == ".nsp"
+    assert window.queue.read(window.queue.files()[0]).output.suffix.lower() == ".nsp"
     window.close()
 
 
@@ -1571,25 +1471,20 @@ def test_folder_becomes_targets_every_child_file(app, tmp_path):
     window._add([archive])
     app.processEvents()
 
-    game = next(n for n in window.queue._all_folders() if window.queue._is_game_node(n))
-    rows = window.queue._rows_for_becomes_target(game)
+    game = next(n for n in window.queue.folders() if window.queue.is_game(n))
+    rows = window.queue.targets(game)
     assert len(rows) == 2
     window.queue.set_mode(rows, ConversionMode.MOVE)
     app.processEvents()
-    assert all(window.queue.row_mode(r) is ConversionMode.MOVE for r in rows)
+    assert all(window.queue.read(r).mode is ConversionMode.MOVE for r in rows)
     assert game.text(window.queue.COL_FILE).endswith(".nsp")
     window.close()
 
 
-# --------------------------------------------------------------------------
-# Regressions from the 1.3.2 audit.
-
-
 def test_a_format_offered_for_one_row_is_not_forced_onto_another(app, tmp_path):
-    """The Convert to menu is built from the row that was right-clicked and
-    then applied to the whole selection, so picking 7z on a selection holding a
-    PS2 ISO archived the ISO instead of making a CHD of it, and picking CHD on
-    one holding a SNES cartridge handed the cartridge to chdman."""
+    """The menu is made for the row that was clicked, but the choice is for the whole
+    selection.
+    """
     from aynthor.core.models import CompressionFormat
     from aynthor.ui.main_window import MainWindow
 
@@ -1605,22 +1500,18 @@ def test_a_format_offered_for_one_row_is_not_forced_onto_another(app, tmp_path):
     app.processEvents()
     queue = window.queue
 
-    before = [queue.row_format(row) for row in range(queue.rowCount())]
+    before = [queue.read(queue.files()[row]).format for row in range(queue.rowCount())]
     assert set(before) == {CompressionFormat.CHD, CompressionFormat.SEVEN_ZIP}
 
-    queue.set_format(list(range(queue.rowCount())), CompressionFormat.SEVEN_ZIP)
+    queue.set_format(queue.files(), CompressionFormat.SEVEN_ZIP)
     app.processEvents()
-    after = [queue.row_format(row) for row in range(queue.rowCount())]
+    after = [queue.read(queue.files()[row]).format for row in range(queue.rowCount())]
     window.close()
 
     assert after == before, "a row that cannot take the format must be left alone"
 
 
 def test_a_result_for_a_removed_row_does_not_paint_another_row(app, tmp_path):
-    """Row ids count from one in the order files were added; `files()` is
-    zero-based in tree order. The fallback to `files()[row]` therefore painted
-    an innocent row whenever a row was removed mid-run, overwriting its real
-    status with somebody else's failure."""
     from aynthor.ui.main_window import MainWindow
 
     roms = tmp_path / "ROMs" / "snes"
@@ -1634,23 +1525,19 @@ def test_a_result_for_a_removed_row_does_not_paint_another_row(app, tmp_path):
     app.processEvents()
     queue = window.queue
 
-    victim = queue.item(1, queue.COL_STATUS)
-    before = victim.text()
+    before = queue.files()[1].text(queue.COL_STATUS)
     queue.update_status(9999, "Failed", "a row that no longer exists")
     app.processEvents()
-    after = queue.item(1, queue.COL_STATUS).text()
+    after = queue.files()[1].text(queue.COL_STATUS)
     window.close()
 
     assert after == before
 
 
 def test_rows_already_on_the_card_are_not_counted_as_work(app, tmp_path):
-    """A seeded row has no format and `build_jobs` skips it, but it was
-    counted in the footer and its size added to the total, so the summary
-    promised work that was never going to happen."""
     from aynthor.core.jobs import build_jobs
     from aynthor.ui.main_window import MainWindow
-    from aynthor.ui.queue_view import _ROLE_OPTIONS
+    from aynthor.ui.queue_cells import ROLE_OPTIONS
 
     roms = tmp_path / "ROMs" / "snes"
     roms.mkdir(parents=True)
@@ -1663,11 +1550,11 @@ def test_rows_already_on_the_card_are_not_counted_as_work(app, tmp_path):
     app.processEvents()
     queue = window.queue
 
-    # Fake a seeded on-card row: that is what `_seed_on_disk_rows` produces.
+    # What `_show_card_files` does.
     node = queue.files()[0]
-    options = dict(node.data(queue.COL_FILE, _ROLE_OPTIONS) or {})
+    options = dict(node.data(queue.COL_FILE, ROLE_OPTIONS) or {})
     options["on_disk"] = True
-    node.setData(queue.COL_FILE, _ROLE_OPTIONS, options)
+    node.setData(queue.COL_FILE, ROLE_OPTIONS, options)
     queue._reindex()
 
     counted = queue.rowCount()
@@ -1681,10 +1568,7 @@ def test_rows_already_on_the_card_are_not_counted_as_work(app, tmp_path):
 
 
 def test_adding_a_file_does_not_collapse_the_tree(app, tmp_path):
-    """Sorting re-orders by detaching every node and adding it back, and Qt
-    keeps expanded state in the view rather than the item. Sorting runs at the
-    end of every add, so each new file collapsed the whole tree and the queue
-    looked empty until the user expanded it again."""
+    """Sorting takes every row out and puts it back."""
     from aynthor.ui.main_window import MainWindow
 
     roms = tmp_path / "ROMs" / "switch"
@@ -1707,9 +1591,7 @@ def test_adding_a_file_does_not_collapse_the_tree(app, tmp_path):
 
 
 def test_retargeting_a_row_retargets_the_folder_it_sits_in(app, tmp_path):
-    """The folder's platform is what a file dropped onto it inherits, so
-    leaving it stale sent the dropped file to a different ES-DE folder from the
-    row it was dropped next to."""
+    """Files dropped on the folder get its platform."""
     from aynthor.ui.main_window import MainWindow
 
     roms = tmp_path / "ROMs" / "ps2"
@@ -1723,10 +1605,10 @@ def test_retargeting_a_row_retargets_the_folder_it_sits_in(app, tmp_path):
     app.processEvents()
     queue = window.queue
 
-    queue.set_platform([0], "gc")
+    queue.set_platform([queue.files()[0]], "gc")
     app.processEvents()
     folders = {f.text(queue.COL_FILE): f.text(queue.COL_PLATFORM)
-               for f in queue._all_folders()}
+               for f in queue.folders()}
     window.close()
 
     assert folders.get("Some Game.rvz") == "GameCube"
@@ -1745,8 +1627,6 @@ def _drop(widget, paths, pos):
 
 
 def test_files_dragged_in_from_explorer_land_on_a_full_queue(app, tmp_path):
-    """The queue reorders its own rows by dragging, and that made Qt refuse
-    anything dragged in from outside once it had a row in it."""
     from aynthor.ui.main_window import MainWindow
 
     first = tmp_path / "psx" / "One.iso"
@@ -1797,7 +1677,7 @@ def test_a_file_dropped_on_a_game_folder_joins_that_game(app, tmp_path):
     window.show()
     window._add([folder])
     app.processEvents()
-    [game] = [n for n in window.queue._all_folders() if window.queue._is_game_node(n)]
+    [game] = [n for n in window.queue.folders() if window.queue.is_game(n)]
     window.queue.expandAll()
 
     _drop(window.queue, [stray], window.queue.visualItemRect(game).center())
@@ -1810,9 +1690,7 @@ def test_a_file_dropped_on_a_game_folder_joins_that_game(app, tmp_path):
 
 
 def test_a_finished_game_follows_where_games_go(app, tmp_path):
-    """A `.chd` with nowhere else to go is a request to open it. Choose a card
-    and it is copied there; take the card away and it goes back. A direction
-    the user picked by hand is left alone."""
+    """Without a destination it's decompressed, and with one it's copied."""
     from aynthor.core.models import ConversionMode
     from aynthor.core.settings import FormatSettings
     from aynthor.ui.main_window import MainWindow
@@ -1831,21 +1709,21 @@ def test_a_finished_game_follows_where_games_go(app, tmp_path):
     window.queue.apply_settings(window.settings)
     window._add([done, picked])
     app.processEvents()
-    rows = {window.queue.row_item(r).path.name: r for r in range(window.queue.rowCount())}
-    becomes = lambda name: window.queue.item(rows[name], window.queue.COL_BECOMES).text()  # noqa: E731
+    queue = window.queue
+    rows = {queue.read(node).path.name: node for node in queue.files()}
 
-    assert window.queue.row_mode(rows["Done.chd"]) is ConversionMode.DECOMPRESS
-    window.queue.set_mode([rows["Picked.chd"]], ConversionMode.DECOMPRESS)
+    assert queue.read(rows["Done.chd"]).mode is ConversionMode.DECOMPRESS
+    queue.set_mode([rows["Picked.chd"]], ConversionMode.DECOMPRESS)
 
     window.settings = FormatSettings(esde_root=str(card))
-    window.queue.apply_settings(window.settings)
-    assert becomes("Done.chd") == "Move"
-    assert window.queue.row_item(rows["Done.chd"]).output.parent == card / "psx"
-    assert window.queue.row_mode(rows["Picked.chd"]) is ConversionMode.DECOMPRESS
+    queue.apply_settings(window.settings)
+    assert rows["Done.chd"].text(queue.COL_BECOMES) == "Move"
+    assert queue.read(rows["Done.chd"]).output.parent == card / "psx"
+    assert queue.read(rows["Picked.chd"]).mode is ConversionMode.DECOMPRESS
 
     window.settings = FormatSettings()
-    window.queue.apply_settings(window.settings)
-    assert window.queue.row_mode(rows["Done.chd"]) is ConversionMode.DECOMPRESS
+    queue.apply_settings(window.settings)
+    assert queue.read(rows["Done.chd"]).mode is ConversionMode.DECOMPRESS
     window.close()
 
 
@@ -1942,3 +1820,259 @@ def test_a_locked_device_shows_why_it_could_not_be_opened(app):
     assert dialog.picker.status.text() == problem
     assert not dialog.ok_button.isEnabled()
     dialog.reject()
+
+
+def _queue_with(app, *paths, settings=None):
+    """A window with these files in its queue, each created if it isn't there."""
+    from aynthor.ui.main_window import MainWindow
+
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_bytes(b"\0" * 2048)
+    window = MainWindow()
+    window.settings = settings or FormatSettings()
+    window.queue.apply_settings(window.settings)
+    window.show()
+    window._add(list(paths))
+    app.processEvents()
+    return window, window.queue
+
+
+def _tree(queue, parent=None):
+    """The queue as nested dicts, with None for files."""
+    return {node.text(queue.COL_FILE): None if queue.is_file(node) else _tree(queue, node)
+            for node in queue._children(parent)}
+
+
+def test_files_from_anywhere_go_under_their_console(app, tmp_path):
+    downloads = tmp_path / "Downloads"
+    window, queue = _queue_with(
+        app, downloads / "Mario.sfc", downloads / "Zelda.nsp", downloads / "Advance.gba")
+    assert _tree(queue) == {
+        "gba": {"Advance.gba": None}, "snes": {"Mario.sfc": None}, "switch": {"Zelda.nsp": None}}
+    window.close()
+
+
+def test_a_console_folder_keeps_the_name_it_has_on_the_card(app, tmp_path):
+    roms = tmp_path / "ROMs"
+    game = roms / "genesis" / "Sonic.md"
+    game.parent.mkdir(parents=True)
+    game.write_bytes(b"\0" * 512)
+    window, queue = _queue_with(app, roms, tmp_path / "Downloads" / "Streets.md")
+    assert _tree(queue) == {"genesis": {"Sonic.md": None, "Streets.md": None}}
+    window.close()
+
+
+def test_changing_the_console_moves_the_row_to_it(app, tmp_path):
+    window, queue = _queue_with(
+        app, tmp_path / "One.iso", tmp_path / "Two.iso")
+    assert _tree(queue) == {"ps2": {"One.iso": None, "Two.iso": None}}
+    queue.set_platform(queue.files()[:1], "gc")
+    assert _tree(queue) == {"gc": {"One.iso": None}, "ps2": {"Two.iso": None}}
+    assert [f.text(queue.COL_STATUS) for f in queue.folders()] == ["1 file", "1 file"]
+    window.close()
+
+
+def test_a_row_dropped_on_another_console_takes_its_format(app, tmp_path):
+    window, queue = _queue_with(app, tmp_path / "One.iso", tmp_path / "Two.wbfs")
+    one = next(node for node in queue.files() if node.text(queue.COL_FILE) == "One.iso")
+    wii = next(f for f in queue.folders() if f.text(queue.COL_FILE) == "wii")
+    queue._drop_rows([one], wii)
+    item = queue.read(one)
+    assert (item.platform, item.format, item.output.suffix) == (
+        "wii", CompressionFormat.RVZ, ".rvz")
+    assert _tree(queue) == {"wii": {"One.iso": None, "Two.wbfs": None}}
+    window.close()
+
+
+def test_a_file_dropped_outside_a_game_leaves_it(app, tmp_path):
+    window, queue = _queue_with(
+        app, tmp_path / "Game [0100AAAA00000000][v0].nsp",
+        tmp_path / "Game [0100AAAA00000800][v1].nsp", settings=FormatSettings(game_folders=True))
+    update = next(n for n in queue.files() if n.text(queue.COL_TYPE) == "Update")
+    [game] = [f for f in queue.folders() if queue.is_game(f)]
+    assert update.parent() is game
+    queue._drop_rows([update], None)
+    assert update.parent().text(queue.COL_FILE) == "switch"
+    window.close()
+
+
+@pytest.mark.parametrize(("name", "verb"), [
+    ("Game.chd", "Decompress"), ("Game.7z", "Unzip"), ("Game.iso", ""), ("Game.sfc", "")])
+def test_only_finished_files_can_be_opened(app, tmp_path, name, verb):
+    from PySide6.QtWidgets import QMenu
+
+    from aynthor.ui import queue_menu
+
+    window, queue = _queue_with(app, tmp_path / name)
+    menu = QMenu()
+    queue_menu.add_format_actions(queue, menu, queue.files())
+    offered = [action.text() for action in menu.actions() if "instead of" in action.text()]
+    assert offered == ([f"{verb} instead of convert"] if verb else [])
+    window.close()
+
+
+def test_removing_a_console_removes_every_file_below_it(app, tmp_path):
+    window, queue = _queue_with(
+        app, tmp_path / "Game [0100AAAA00000000][v0].nsp",
+        tmp_path / "Game [0100AAAA00000800][v1].nsp", tmp_path / "Mario.sfc",
+        settings=FormatSettings(game_folders=True))
+    switch = next(f for f in queue.folders() if f.text(queue.COL_FILE) == "switch")
+    switch.setSelected(True)
+    assert queue.selected_file_count() == 2
+    queue.remove_selected()
+    assert [node.text(queue.COL_FILE) for node in queue.files()] == ["Mario.sfc"]
+    assert queue.rowCount() == 1
+    assert queue.total_input_bytes() == 2048
+    window.close()
+
+
+def test_games_run_in_the_order_they_are_shown(app, tmp_path):
+    window, queue = _queue_with(
+        app, tmp_path / "Zelda.nsp", tmp_path / "Mario.sfc", tmp_path / "Advance.gba")
+    assert [item.path.name for _id, item in queue.queue_items()] == [
+        "Advance.gba", "Zelda.nsp", "Mario.sfc"]     # GBA, Nintendo Switch, SNES
+    window.close()
+
+
+def test_adding_a_whole_card_does_not_take_minutes(app, tmp_path):
+    """Compared with a smaller queue, so a slow machine doesn't fail this."""
+    import time
+
+    def seconds(count: int) -> float:
+        folder = tmp_path / str(count) / "snes"
+        folder.mkdir(parents=True)
+        for number in range(count):
+            (folder / f"Game {number:04d}.sfc").write_bytes(b"\0")
+        started = time.perf_counter()
+        window, queue = _queue_with(app, folder, settings=FormatSettings(game_folders=True))
+        spent = time.perf_counter() - started
+        assert queue.rowCount() == count
+        window.close()
+        return spent
+
+    seconds(50)
+    assert seconds(1200) < seconds(300) * 12
+
+
+def test_nothing_that_affects_a_run_can_be_opened_during_it(app):
+    from aynthor.ui.main_window import MainWindow
+
+    window = MainWindow()
+    window.show()
+    controls = (window.settings_button, window.destination_button, window.tools_button,
+                window.guide_action, window.update_action)
+    window._show_running(True)
+    assert not any(control.isEnabled() for control in controls)
+    assert window.cancel_button.isVisible() and not window.start_button.isVisible()
+    window._show_running(False)
+    assert all(control.isEnabled() for control in controls)
+    window.close()
+
+
+def test_the_tools_window_stays_open_while_it_installs(app, monkeypatch):
+    from aynthor.ui.tools_dialog import ToolsDialog
+
+    dialog = ToolsDialog()
+    dialog.show()
+    monkeypatch.setattr(dialog, "_installing", lambda: True)
+    dialog.reject()
+    assert dialog.isVisible()
+    monkeypatch.setattr(dialog, "_installing", lambda: False)
+    dialog.reject()
+    assert not dialog.isVisible()
+
+
+def test_the_setup_guide_preselects_a_handheld_that_is_plugged_in(app):
+    dialog = _guide(FormatSettings(), [_thor()])
+    _wait_for(app, dialog.device_radio.isChecked)
+    dialog.finish()
+    assert dialog.settings.device.device_name == "AYN Thor"
+
+
+def test_the_setup_guide_does_not_change_a_choice_that_was_made(app, tmp_path):
+    dialog = _guide(FormatSettings(esde_root=str(tmp_path)), [_thor()])
+    _wait_for(app, lambda: dialog.device_picker.target() is not None)
+    assert dialog.roms_radio.isChecked()
+    dialog.done(0)
+
+
+def test_a_run_shows_its_progress(app, tmp_path, monkeypatch):
+    from aynthor.core import batch
+    from aynthor.ui.finish_dialog import FinishDialog
+
+    seen: list[str] = []
+
+    class Halves:
+        on_progress = None
+
+        def convert(self, job):
+            self.on_progress(50)
+            job.output_path.write_bytes(job.input_path.read_bytes()[:500])
+            return True, "Converted."
+
+    monkeypatch.setattr(batch, "get_converter", lambda _fmt: Halves())
+    window, queue = _queue_with(app, tmp_path / "Mario.sfc", tmp_path / "Zelda.sfc")
+    for node in queue.files():
+        queue.read(node).path.write_bytes(b"x" * 1000)
+    queue.clear_queue()
+    window._add([tmp_path / "Mario.sfc", tmp_path / "Zelda.sfc"])
+    monkeypatch.setattr(window.tools, "is_available", lambda _key: True)
+    monkeypatch.setattr(window.run_panel, "show_game", seen.append)
+
+    window.show()
+    window._start()
+    assert window.run_panel.isVisible()
+    _wait_for(app, lambda: window.findChild(FinishDialog) is not None)
+
+    assert "1 of 2: Mario.sfc, 7Z" in seen
+    assert "2 of 2: Zelda.sfc, 7Z" in seen
+    assert window.run_panel.progress.text() == "100%, 1000 B saved"
+    assert not window.run_panel.isVisible()
+    assert "%" not in window.windowTitle()
+    window.findChild(FinishDialog).reject()
+    window.close()
+
+
+def test_console_headings_show_how_big_their_games_are(app, tmp_path):
+    window, queue = _queue_with(app)
+    for name in ("One.sfc", "Two.sfc"):
+        (tmp_path / name).write_bytes(b"x" * 1024 * 1024)
+    window._add([tmp_path / "One.sfc", tmp_path / "Two.sfc"])
+    heading, = queue.folders()
+    assert heading.text(queue.COL_SIZE) == "2.0 MB"
+    assert heading.text(queue.COL_STATUS) == "2 files"
+    queue.files()[0].setSelected(True)
+    queue.remove_selected()
+    assert heading.text(queue.COL_SIZE) == "1.0 MB"
+    window.close()
+
+
+def test_preset_options_are_written_in_words():
+    from aynthor.ui.presets_page import describe
+
+    assert describe(PresetTable().get("ps2").options) == "DVD, zlib, 2 KB blocks"
+    assert describe({"level": 0, "keys_path": "x"}) == "The program's own settings"
+
+
+def test_every_console_has_a_tab_that_can_be_read(app):
+    from aynthor.core.presets import PRESETS
+    from aynthor.ui import theme
+    from aynthor.ui.tabs import TABS
+
+    assert set(TABS) == {preset.platform for preset in PRESETS}
+    for platform, (_name, colour) in TABS.items():
+        contrast = 1.05 / (theme._relative_luminance(QColor(colour)) + 0.05)
+        assert contrast >= 4, f"{platform}: {contrast:.1f}"
+
+
+def test_the_saved_column_draws_smaller_and_bigger_files(app, tmp_path):
+    window, queue = _queue_with(app, tmp_path / "One.sfc", tmp_path / "Two.sfc")
+    window.show()
+    one, two = (row_id for row_id, _item in queue.queue_items())
+    queue.record_result(one, 1000, 400)
+    queue.record_result(two, 1000, 1500)
+    assert not queue.grab().isNull()
+    assert [node.text(queue.COL_SAVED) for node in queue.files()] == ["60%", "+50%"]
+    window.close()

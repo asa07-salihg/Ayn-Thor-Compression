@@ -1,11 +1,7 @@
 """Start the Qt application.
 
-Kept separate from `__main__` so the `--nsz-cli` passthrough can run
-without importing Qt at all. A frozen build spawns that child process for
-every Switch job, and loading PySide6 in it would cost a second and around
-a hundred megabytes of memory each time for a window that never appears.
-
-Why nsz runs out of process: `core.nsz_runner`.
+This isn't in `__main__` because the `--nsz-cli` process never needs Qt, and importing
+PySide6 there would cost about a second and 100 MB for every Switch file.
 """
 
 from __future__ import annotations
@@ -17,8 +13,7 @@ def run() -> int:
     from aynthor.core.runtime import is_frozen
 
     if is_frozen():
-        # First launch of a fresh install: get the bundled converters out of
-        # the temporary extraction directory before anything looks for them.
+        # Copy the bundled converters out before anything looks for them.
         from aynthor.core.runtime import ensure_tools_extracted
 
         ensure_tools_extracted()

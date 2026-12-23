@@ -1,16 +1,4 @@
-"""The update flow: ask GitHub, show what is there, replace this build.
-
-Checking and downloading both block on the network, so both happen on
-worker threads and the window stays responsive. The dialog exists rather
-than a message box because a release has something to read: what changed,
-and how big the download is.
-
-Nothing is automatic. There is no check on a timer and no silent install:
-the user opens this, sees the version and the notes, and presses a button.
-An app that replaces its own executable should never do it unasked.
-
-The mechanism: `core.updates`.
-"""
+"""Check for a new version of the app and install it."""
 
 from __future__ import annotations
 
@@ -32,10 +20,8 @@ from PySide6.QtWidgets import (
 from aynthor import LATEST_RELEASE_URL, __version__
 from aynthor.core import updates
 from aynthor.core.runtime import is_frozen
-
-
-def _human(size: int) -> str:
-    return f"{size / (1024 * 1024):.1f} MB" if size else "unknown size"
+from aynthor.core.text import human_size
+from aynthor.ui.tools_dialog import end_check
 
 
 class _CheckWorker(QThread):
@@ -81,7 +67,8 @@ class UpdateDialog(QDialog):
         heading.setProperty("role", "title")
         layout.addWidget(heading)
 
-        subtitle = QLabel(f"You have {__version__}.  Download is {_human(release.asset_size)}.")
+        size = human_size(release.asset_size)
+        subtitle = QLabel(f"You have {__version__}. The download is {size}.")
         subtitle.setProperty("role", "second")
         layout.addWidget(subtitle)
 
@@ -129,17 +116,15 @@ class UpdateDialog(QDialog):
 
     @staticmethod
     def _why_not_installable(release: updates.Release) -> str:
-        """Empty when this build can replace itself with that release."""
+        """Why this release can't be installed from here, or ""."""
         if not release.is_installable:
-            return ("This release has no verifiable Windows build attached, so it "
-                    "cannot be installed from here. Use the release page.")
+            return ("This release has no exe with a checksum, so it can't be installed from "
+                    "here. Use the release page.")
         if not is_frozen():
-            return ("This is running from source, so there is no executable to "
-                    "replace. Pull the new version with git, or use the release page.")
+            return "You're running from source. Get the new version with git pull."
         if not updates.can_self_update():
-            return ("The folder this exe sits in is not writable, so it cannot "
-                    "replace itself. Move it somewhere you can write to, or "
-                    "download the new build from the release page.")
+            return ("The app can't write to its own folder. Move the exe to another folder, "
+                    "or download the new version from the release page.")
         return ""
 
     def _say(self, text: str) -> None:
@@ -151,13 +136,17 @@ class UpdateDialog(QDialog):
         self.later.setEnabled(False)
         self.progress.setValue(0)
         self.progress.show()
-        self._say("Downloading, then checking it against the release checksum.")
+        self._say("Downloading...")
 
         self._worker = _DownloadWorker(self._release)
         self._worker.progress.connect(self.progress.setValue)
         self._worker.done.connect(self._on_downloaded)
         self._worker.failed.connect(self._on_failed)
         self._worker.start()
+
+    def reject(self) -> None:
+        if self._worker is None or not self._worker.isRunning():
+            super().reject()
 
     def _on_failed(self, message: str) -> None:
         self.progress.hide()
@@ -167,17 +156,16 @@ class UpdateDialog(QDialog):
 
     def _on_downloaded(self, download) -> None:
         self.progress.hide()
-        self._say("Verified.")
+        self._say("Downloaded, and the checksum matches.")
         confirm = QMessageBox.question(
             self, "Restart to finish",
-            f"Version {self._release.version} is downloaded and its checksum matches.\n\n"
-            "The app will close, replace itself and start again. Anything still in "
-            "the queue will be lost.\n\nGo ahead?",
+            f"Version {self._release.version} is ready. The app has to restart, and the "
+            "queue will be empty afterwards.\n\nRestart now?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes)
         if confirm != QMessageBox.StandardButton.Yes:
-            self._say(f"Left the download at {download}. Replace the exe yourself "
-                      "whenever you like.")
+            self._say(f"The new version is saved as {download}. You can replace the exe "
+                      "yourself.")
             self.later.setEnabled(True)
             return
 
@@ -194,10 +182,7 @@ class UpdateDialog(QDialog):
 
 
 class UpdateCheck:
-    """Runs a check and shows the right window for whatever comes back.
-
-    Held by the main window so the worker is not garbage collected mid-flight.
-    """
+    """Runs the check and shows the result. The main window keeps a reference to it."""
 
     def __init__(self, parent: QWidget) -> None:
         self._parent = parent
@@ -210,6 +195,9 @@ class UpdateCheck:
         self._worker.done.connect(self._on_done)
         self._worker.failed.connect(self._on_failed)
         self._worker.start()
+
+    def close(self) -> None:
+        end_check(self._worker)
 
     def _on_done(self, release) -> None:
         if release is None:

@@ -1,13 +1,5 @@
-"""Reading the crypto key out of ctrtool's output before decrypting.
-
-This one exists because of a real bug: the regex for the crypto key required a
-colon, and the ctrtool pinned in the manifest prints the line without one. The
-key therefore always came back empty. That looked fine for an encrypted cart,
-which went on to decrypt.exe as it should, but an already-decrypted cart was
-repacked by makerom instead of refused, and every CIA was rejected as
-"Unsupported" because the word Secure was never found in an empty string. The
-tests run the two entry points against captured ctrtool output; neither
-decrypt.exe nor makerom is allowed to run.
+"""Reading the crypto key from ctrtool's output. The key's line has no colon in the version the
+app installs.
 """
 
 from __future__ import annotations
@@ -19,8 +11,7 @@ import pytest
 
 from aynthor.core.ctr import decrypt
 
-# Verbatim from ctrtool as shipped with Batch CIA 3DS Decryptor Redux 1.0.6.3,
-# cut down to the lines the parser looks at.
+# From the ctrtool in Batch CIA 3DS Decryptor Redux 1.0.6.3, shortened.
 _CART = """\
 NcsdCommonHeader:
  Header:                 NCSD
@@ -49,10 +40,8 @@ Title id:               0004000000033500
 
 @pytest.fixture
 def ctrtool_says(monkeypatch, tmp_path: Path):
-    """Answer ctrtool with the given text; every other tool runs silently and writes nothing.
-
-    Returns the list of tool names that ran, in order. A run that reaches
-    decrypt.exe has passed the crypto check; one that stops at ctrtool has not.
+    """Answer ctrtool with `text` and do nothing for other tools. Returns the names of the
+    tools that ran.
     """
     ran: list[str] = []
 
@@ -80,16 +69,15 @@ def test_an_already_decrypted_cart_is_refused(ctrtool_says, tmp_path: Path):
 
 def test_an_encrypted_cart_goes_on_to_decrypt(ctrtool_says, tmp_path: Path):
     ran = ctrtool_says(_CART.format(key="Secure0 (0)"))
-    # The fake decrypt.exe writes no partitions, which is where a run with a
-    # correctly read key stops. Refusing before that is the bug.
-    with pytest.raises(decrypt.DecryptError, match="produced no output"):
+    # The fake decrypt.exe writes nothing, so this is as far as it gets.
+    with pytest.raises(decrypt.DecryptError, match="could not read this file"):
         decrypt.decrypt_cart(tmp_path / "game.cci", tmp_path / "out.cci", lambda _l: None)
     assert ran == ["ctrtool.exe", "decrypt.exe"]
 
 
 def test_an_encrypted_cia_is_not_rejected_as_unsupported(ctrtool_says, tmp_path: Path):
     ran = ctrtool_says(_CIA.format(key="Secure0 (0)"))
-    with pytest.raises(decrypt.DecryptError, match="produced no output"):
+    with pytest.raises(decrypt.DecryptError, match="could not read this file"):
         decrypt.decrypt_cia(tmp_path / "game.cia", tmp_path / "out.cia", lambda _l: None)
     assert "decrypt.exe" in ran
 

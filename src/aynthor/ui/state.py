@@ -1,20 +1,7 @@
-"""Remember what the user set, between runs.
+"""Save the settings between sessions.
 
-A batch tool is used the same way every time: the same output folder, the
-same options, the same window on the same monitor. Making someone re-pick
-all of it at every launch is the difference between a utility and a demo.
-QSettings writes to the registry on Windows, so there is no file for the
-app to manage.
-
-Two things are deliberately not stored:
-
-* The queue. Those files may have been moved, renamed or already converted
-  by the time the app opens again, and restoring a list of paths that no
-  longer resolve is worse than restoring nothing.
-* `delete_source`. It destroys the user's ROMs, so it is re-armed on
-  purpose each session.
-
-https://doc.qt.io/qt-6/qsettings.html
+The queue isn't saved, and neither is "delete originals", so it has to be switched on again
+each time.
 """
 
 from __future__ import annotations
@@ -35,11 +22,8 @@ APPLICATION = "AynThorCompression"
 
 
 def _store() -> QSettings:
-    # The format is passed explicitly. `QSettings(organisation, application)`
-    # always means the registry on Windows and ignores setDefaultFormat, so the
-    # test suite's scratch settings never took effect there: every UI test run
-    # cleared the developer's real settings. In the app the default format is
-    # the native one, so this is still the same registry key as before.
+    # With only two names, QSettings always uses the registry on Windows. The tests would
+    # then clear the real settings.
     return QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope,
                      ORGANISATION, APPLICATION)
 
@@ -57,7 +41,6 @@ def save_mode(mode: Mode) -> None:
 
 
 def welcome_done() -> bool:
-    """Whether the setup guide has been finished or skipped once."""
     raw = _store().value("ui/welcome_done", False)
     return raw if isinstance(raw, bool) else str(raw).lower() == "true"
 
@@ -82,14 +65,13 @@ def save(settings: FormatSettings, geometry: QByteArray) -> None:
     store.setValue("job/game_folders", settings.game_folders)
     store.setValue("job/show_empty_folders", settings.show_empty_folders)
     store.setValue("job/keys_path", settings.keys_path)
-    # Per-format options are a dict of dicts; JSON keeps that intact across the
-    # registry, which stores everything as strings.
+    # The registry only stores strings.
     store.setValue("job/options", json.dumps(
         {fmt.value: options for fmt, options in settings.options.items()}))
 
 
 def load_into(settings: FormatSettings) -> None:
-    """Fill a FormatSettings from what was saved. Anything unreadable is skipped."""
+    """Load what was saved into `settings`. Values that can't be read are skipped."""
     store = _store()
     settings.output_dir = str(store.value("job/output_dir", ""))
     settings.esde_root = str(store.value("job/esde_root", ""))
@@ -99,9 +81,7 @@ def load_into(settings: FormatSettings) -> None:
 
     raw_flag = store.value("job/game_folders", None)
     if raw_flag is None:
-        # 1.2 stored this as Switch-only grouping. Anyone who had it on
-        # already wanted folders; the new flag is the same idea for every
-        # platform.
+        # The name of this setting in 1.2, when it was only for Switch.
         raw_flag = store.value("job/switch_subdirs", False)
     settings.game_folders = (
         raw_flag if isinstance(raw_flag, bool) else str(raw_flag).lower() == "true")
@@ -114,8 +94,7 @@ def load_into(settings: FormatSettings) -> None:
 
 
 def save_presets(presets: PresetTable) -> None:
-    """Store only what the user changed, so a later default improvement still
-    reaches anyone who never edited that platform."""
+    """Save only the changed presets, so the others follow new defaults."""
     _store().setValue("presets/overrides", json.dumps(presets.overrides()))
 
 

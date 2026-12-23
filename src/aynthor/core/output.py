@@ -1,28 +1,14 @@
-"""Where a converted file is written.
+"""Work out where a converted file goes.
 
-Three separate rules decide this and they have an order: an ES-DE ROMs
-folder wins for a row that knows its platform, then a plain output folder,
-then the input's own folder. Keeping them here rather than in the queue
-widget is the same rule the rest of `core` follows, and it is why they can
-be tested without Qt or a display server -- which is exactly what caught
-them being in the wrong module.
-
-On top of those sits the game folder layout, which is how the card this app
-was written for is actually organised:
+With game folders on, a card looks like this:
 
     ROMs/psx/Final Fantasy VIII.chd/Final Fantasy VIII.chd
     ROMs/psx/Final Fantasy VIII.chd/Final Fantasy VIII (Disc 2).chd
     ROMs/switch/Mario Kart 8 Deluxe.nsp/Mario Kart 8 Deluxe.nsp
     ROMs/switch/Mario Kart 8 Deluxe.nsp/sxs-mk8u_v1376256.nsp
 
-A folder named exactly like its primary file, extension included. ES-DE
-calls this "directories interpreted as files": the folder shows as one
-game, and launching it runs the file inside whose name matches the folder.
-Extra discs, updates and DLC sit beside that file under their own names.
-
-Output naming per format: `core.formats.suggest_output_path`.
-ES-DE folder names: `core.esde`.
-ES-DE user guide, "Directories interpreted as files":
+ES-DE shows a folder like that as one game and starts the file inside that has the folder's
+name ("Directories interpreted as files" in its user guide):
 https://gitlab.com/es-de/emulationstation-de/-/blob/master/USERGUIDE.md
 """
 
@@ -39,26 +25,20 @@ from aynthor.core.formats import known_extensions, suggest_output_path
 from aynthor.core.models import CompressionFormat, ConversionMode
 from aynthor.core.settings import FormatSettings
 
-# `(Disc 2)`, `(Disk 1)`, `(CD 3)`, `[Disc 2]`, `(Side A)`, `(Disc 1 of 3)`.
-# Anchored to a bracket so a title that merely contains the word survives.
+# `(Disc 2)`, `(CD 3)`, `[Disc 2]`, `(Side A)`, `(Disc 1 of 3)`.
 _DISC_TAG = re.compile(
     r"\s*[\(\[](?:disc|disk|cd|side)\s*([0-9]+|[a-z])\b[^\)\]]*[\)\]]", re.IGNORECASE)
 
-# A folder named like one of these is a game, not a system folder. `.m3u` is
-# the ES-DE multi-disc playlist and is never a conversion input, so it is not
-# in the catalogue and has to be listed here.
+# `.m3u` is a playlist, so it isn't in the format list, but `Game.m3u/` is still a game
+# folder.
 _GAME_FOLDER_EXTRAS = frozenset({".m3u"})
 
-# `Disc 2/`, `CD 1/`: a multi-disc dump where the disc is the folder and every
-# disc image inside has the same file name.
+# A folder called `Disc 2` or `CD 1`.
 _DISC_FOLDER = re.compile(r"^\s*(?:disc|disk|cd)\s*([0-9]+|[a-z])\s*$", re.IGNORECASE)
 
-# Path separators, the drive colon, and the rest of what Windows refuses in a
-# file name. Any of them means the text was never a single folder name.
 _FORBIDDEN_IN_NAME = frozenset('/\\:*?"<>|') | {chr(c) for c in range(32)}
 
-# CON, PRN and friends are devices, not files: opening one hangs or writes to
-# hardware. Windows refuses them with any extension, so the stem is checked.
+# Windows opens these as devices, whatever the extension.
 _RESERVED_ON_WINDOWS = frozenset(
     {"CON", "PRN", "AUX", "NUL"}
     | {f"COM{i}" for i in range(1, 10)}
@@ -77,17 +57,9 @@ def output_for(
     platform: str = "",
     member: str = "",
 ) -> Path:
-    """Where a row's result will be written, after the card layout, the output
-    folder and the game folder rules are applied.
+    """Full path of the file a row will write.
 
-    An ES-DE card wins over a plain output folder when the row knows which
-    platform it is, because that is the whole point of naming the card: the
-    file should land in the folder the emulator reads, not in one pile the user
-    then has to sort.
-
-    `member` is the ROM inside `path` when `path` is an archive. The output is
-    named after the ROM, because that is what the file is; the archive's name
-    is whatever the download was called.
+    `member` is the ROM inside `path` when `path` is an archive.
     """
     if fmt is None:
         return path
@@ -99,10 +71,8 @@ def output_for(
     forced = str(options.get("game_folder", ""))
     if (forced or settings.game_folders) and _wants_game_folder(fmt, mode):
         if forced:
-            # A folder already on the card keeps its exact name (often `.nsp`
-            # while the new file becomes `.nsz`); realigning would orphan it.
-            # Update/DLC extras must also keep the base folder's extension:
-            # Base.xci/Base.xci owns same-game .nsp updates, not a new Base.nsp/.
+            # Updates and DLC keep the base game's folder even if its extension differs, and
+            # so does anything going into a folder that is already on the card.
             content = str(options.get("content_type", "")).lower()
             keep_name = bool(options.get("disk_anchor")) or content in (
                 "update", "dlc")
@@ -117,13 +87,10 @@ def output_for(
 
 
 def member_name(member: str) -> str:
-    """The file name an archive member's output is built from.
+    """File name to use for a ROM from an archive.
 
-    Normally the member's own name. A multi-disc dump is often laid out as
-    `Disc 1/Game.iso`, `Disc 2/Game.iso`, though: the disc is the folder and
-    both files are called the same thing. Naming both outputs after the file
-    alone gave one game two rows heading for one path, so the folder's disc
-    number is folded into the name and the discs stay apart.
+    `Disc 1/Game.iso` and `Disc 2/Game.iso` would both become `Game.chd`, so the disc folder
+    is added to the name.
     """
     parts = PurePosixPath(member.replace("\\", "/")).parts
     if not parts:
@@ -139,12 +106,9 @@ def member_name(member: str) -> str:
 
 
 def aligned_folder(folder: str, output_name: str) -> str:
-    """The game folder named for the file that will actually be written.
+    """The game folder with the extension of the file that will be written.
 
-    An empty `Game.nsp/` on disk is still that folder, but compressing to NSZ
-    must produce `Game.nsz/Game.nsz`: ES-DE launches the file whose name
-    matches the folder, and a `.nsz` sitting in a `.nsp` folder is invisible
-    to it.
+    ES-DE can't start `Game.nsp/Game.nsz`.
     """
     stem = Path(folder).stem
     suffix = Path(output_name).suffix or Path(folder).suffix
@@ -155,26 +119,14 @@ def aligned_folder(folder: str, output_name: str) -> str:
 def file_name_in_folder(
     folder: str, output_name: str, options: dict | None = None,
 ) -> str:
-    """The file that lands in `folder`. The primary ROM takes the folder's
-    own name, exactly; extras keep theirs.
-
-    ES-DE treats a folder named `Game.chd` as the game, and launches the file
-    inside that is also called `Game.chd`. An update, DLC or disc 2 sitting
-    beside it keeps the name it arrived with.
-    """
+    """The main file takes the folder's name. The others keep their own."""
     if _keeps_own_name(output_name, options):
         return output_name
     return folder
 
 
 def _is_first_disc(disc: str) -> bool:
-    """Whether this disc token means "the one the folder is named after".
-
-    `01` is disc one. Comparing the token as text made it disc *something
-    else*, so a redump-style `Final Fantasy VII (Disc 01/02/03)` set produced
-    a folder with no file matching its own name, which ES-DE hands to the
-    emulator as a directory, and nothing launches.
-    """
+    """True for 1, 01 and A."""
     if disc in ("", "a"):
         return True
     return disc.isdigit() and int(disc) == 1
@@ -183,12 +135,7 @@ def _is_first_disc(disc: str) -> bool:
 def _keeps_own_name(output_name: str, options: dict | None) -> bool:
     options = options or {}
     if options.get("keep_name"):
-        # Joining a game folder that already has its primary file. Without
-        # this the new file was given the folder's own name, which is the
-        # path of the ROM already sitting there: with the conflict policy on
-        # overwrite the extra was copied straight over the base game, and
-        # with the default Skip the row was dropped and Start said there was
-        # nothing to do.
+        # The folder already has its main file, so this one keeps its own name.
         return True
     content = str(options.get("content_type", "")).lower()
     if content in ("update", "dlc"):
@@ -199,19 +146,15 @@ def _keeps_own_name(output_name: str, options: dict | None) -> bool:
 
 
 def _wants_game_folder(fmt: CompressionFormat, mode: ConversionMode) -> bool:
-    # Unzipping an archive already produces a folder, and one more level
-    # around it would only be a folder ES-DE cannot launch.
+    # An unzipped archive is already a folder.
     return not (fmt == CompressionFormat.SEVEN_ZIP and mode == ConversionMode.DECOMPRESS)
 
 
 def strip_disc_tag(name: str) -> str:
-    """The title with `(Disc 2)` and friends removed. Empty when nothing is left.
+    """The title without `(Disc 2)` and the like.
 
-    Only a recognised ROM extension is dropped. `Path.stem` cuts at the last
-    dot, which is right for `Game.chd` and wrong for a title: "New Super Mario
-    Bros. U Deluxe" came back as "New Super Mario Bros", so an update never
-    matched the game folder of that name already on the card and was written
-    into a second folder of its own.
+    Only known ROM extensions are cut off. `Path.stem` would turn "New Super Mario Bros. U
+    Deluxe" into "New Super Mario Bros".
     """
     text = Path(name)
     stem = text.stem if text.suffix.lower() in _game_folder_suffixes() else name
@@ -219,17 +162,10 @@ def strip_disc_tag(name: str) -> str:
 
 
 def game_folder_layout(output_name: str, options: dict | None = None) -> tuple[str, str]:
-    """`(folder, file)` for one output under the game folder layout.
+    """Folder and file name for one output.
 
-    The folder is the game's name plus the output extension. The file keeps
-    its own name unless it is the primary file, which takes the folder's name
-    so ES-DE has something to launch: a folder called `Game.chd` with only
-    `Game (Disc 1).chd` inside is passed to the emulator as a directory.
-
-    The game's name is the row's `game_group` when there is one (a Switch set,
-    or a title from an imported list), otherwise the stem with its disc tag
-    removed. Primary means: not a disc at all, disc 1, or a Switch base game.
-    Discs 2 and up, updates and DLC keep their names beside it.
+    A single file, disc 1 or a Switch base game is named after the folder. Other discs,
+    updates and DLC keep their own names next to it.
     """
     options = options or {}
     output = Path(output_name)
@@ -251,7 +187,7 @@ def game_folder_layout(output_name: str, options: dict | None = None) -> tuple[s
 
 
 def disc_part(name: str) -> str:
-    """'Disc 2' / 'Side A' from a filename, or empty."""
+    """`Disc 2` or `Side A` from a file name, or an empty string."""
     tag = _DISC_TAG.search(Path(name).stem)
     if not tag:
         return ""
@@ -262,16 +198,12 @@ def disc_part(name: str) -> str:
 
 
 def is_game_folder(folder: Path) -> bool:
-    """A folder named like a ROM (`Game.chd`, `Game.m3u`) is a game, not a
-    system folder, so a result must not be nested inside it."""
+    """True for a folder named like a ROM, such as `Game.chd`."""
     return folder.suffix.lower() in _game_folder_suffixes()
 
 
 def system_folder_of(path: Path) -> Path:
-    """The folder a result goes beside its input in: the input's parent, or
-    the grandparent when the input already sits in its own game folder.
-    Without this a re-run over a finished card produced
-    `Game.chd/Game.cue/Game.cue`."""
+    """The input's folder, or the one above it if the file is already in a game folder."""
     parent = path.parent
     return parent.parent if is_game_folder(parent) else parent
 
@@ -282,25 +214,14 @@ def _game_folder_suffixes() -> frozenset[str]:
 
 
 def safe_folder_name(name: str) -> str:
-    """One folder name, or "" when the text cannot be one.
+    """Turn `text` into one safe folder name, or "" if that isn't possible.
 
-    Why
-        The Switch grouping folder is the game name, and for an imported list
-        that name is a line out of a text file somebody handed the user. Left
-        alone it decides where the converter writes: `../../../Startup` walks
-        out of the output folder, and on Windows `C:/Windows/Temp` replaces it
-        outright, because joining an absolute path discards everything to its
-        left. The converter then writes there with overwrite already on.
-
-        So the text is reduced to a single component. Separators and the drive
-        colon are replaced rather than stripped, because stripping `..` out of
-        `....//` leaves `..` again; the characters Windows forbids in a name go
-        with them, and a name that is only dots is refused outright.
+    The text can come from an imported list, so `../../Startup` or `C:/Windows` must not get
+    through. Separators are replaced instead of removed, because removing `../` from
+    `....//` leaves `../`.
     """
     cleaned = "".join("_" if ch in _FORBIDDEN_IN_NAME else ch for ch in name).strip()
-    # Length first: trimming and then cutting can put a trailing space or dot
-    # back on the end, and those are legal to create and impossible to open
-    # on Windows. NTFS streams hide behind a colon, which is already replaced.
+    # Cut first. Windows can't open names that end in a space or a dot.
     cleaned = cleaned[:_MAX_NAME].rstrip(". ")
     if not cleaned or cleaned in {".", ".."} or set(cleaned) <= {"."}:
         return ""
@@ -313,10 +234,7 @@ _ROMS_ROOT: dict[str, Path] = {}
 
 
 def _roms_root(configured: str) -> Path:
-    """Cached: `resolve_roms_root` stats the disk to work out whether it was
-    given the ROMs folder or the folder above it, and this is asked once per
-    row. A two thousand file card did that two thousand times, and the answer
-    cannot change while the queue is being filled."""
+    """Cached because this reads the disk and is called once per row."""
     cached = _ROMS_ROOT.get(configured)
     if cached is None:
         cached = esde.resolve_roms_root(Path(configured))
@@ -325,27 +243,18 @@ def _roms_root(configured: str) -> Path:
 
 
 def forget_roms_root() -> None:
-    """Drop the cache above, because between two fills the answer can change.
-
-    It is only true for the length of one fill. Someone who points the app at
-    a blank card and then copies an ES-DE tree onto it has changed the
-    answer, and with the cache never cleared every output for the rest of the
-    session went to `E:/psx` rather than `E:/ROMs/psx`. Called whenever
-    settings are applied and before each batch of files is added.
-    """
+    """Clear the cache. The user may have copied a ROMs folder onto the card."""
     _ROMS_ROOT.clear()
 
 
 def platform_destination(
     settings: FormatSettings, platform: str, path: Path | None = None,
 ) -> Path | None:
-    """Where game folders for this platform live on the card / output root."""
     return _destination(settings, platform, path or Path("."))
 
 
 def device_staging(settings: FormatSettings) -> Path | None:
-    """The folder on this PC that stands in for the device's ROMs folder, or
-    None when games are not going to a device."""
+    """Local folder that stands in for the device's ROMs folder, or None."""
     if settings.device is None:
         return None
     base = Path(settings.staging_dir) if settings.staging_dir else None
@@ -353,12 +262,8 @@ def device_staging(settings: FormatSettings) -> Path | None:
 
 
 def _platform_dir(platform: str, root: Path | None, source: Path) -> str:
-    """The folder name this card already uses for the platform.
-
-    A card that keeps Mega Drive in `genesis` must not grow a new `megadrive`
-    folder beside it. The source's own folder wins when it is one of the
-    names for this platform. Otherwise the first alternative that already
-    exists. A blank card gets the primary name.
+    """The folder name this card already uses for the platform, so a card with `genesis`
+    doesn't get a second folder called `megadrive`.
     """
     folders = ESDE_PLATFORM_FOLDERS.get(platform, (platform,))
     own = ""
@@ -383,7 +288,7 @@ def _platform_dir(platform: str, root: Path | None, source: Path) -> str:
 
 
 def _destination(settings: FormatSettings, platform: str, path: Path) -> Path | None:
-    """The folder a result goes in, or None to leave it beside its input."""
+    """Folder for the result, or None to put it next to the input."""
     staging = device_staging(settings)
     if staging is not None and platform:
         return staging / _platform_dir(platform, staging, path)

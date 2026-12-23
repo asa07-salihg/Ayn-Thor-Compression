@@ -1,4 +1,4 @@
-"""Turning a This PC selection into the device folder games are sent to."""
+"""Finding the device folder for a folder picked under This PC."""
 
 from pathlib import Path
 

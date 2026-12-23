@@ -1,23 +1,17 @@
-"""Sending a finished game to the device, and deciding whether to at all.
+"""Send a finished game to the device.
 
-A game bound for a device is converted into a staging folder on this PC that
-mirrors the device's layout (`Staging/AYN Thor/disk/psx/Game.chd`), then sent
-to the same place under the device's ROMs folder. Three decisions are made at
-the moment a job starts rather than when the file was added:
-
-* whether the file is already on the device, and what the conflict setting
-  says to do about it. Checking first means a game that is already there is
-  skipped before an hour is spent converting it;
-* whether the copy converted on an earlier run can be reused. If the cable
-  came out while sending, the converted file is still in staging, and a
-  second Start sends it without converting it again;
-* whether there is room, which is measured against the device and not the PC.
+Games are converted into a staging folder with the same layout as the device, such as
+`Staging/AYN Thor/disk/psx/Game.chd`. If sending fails, the file stays there and the next
+Start sends it without converting it again.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
+import shutil
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -30,18 +24,18 @@ from aynthor.core.device.fs import (
     Progress,
     SendCancelled,
 )
-from aynthor.core.sheets import tracks
+from aynthor.core.sheets import SHEET_EXTS, relative_tracks, tracks
 from aynthor.core.system import app_data_dir
+from aynthor.core.text import human_size
 
-# Left free on the device after a file lands. A card filled to the last byte
-# makes the next write fail somewhere less obvious than here.
+# Space to leave free on the device.
 HEADROOM = 64 * 1024 * 1024
 
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 
 def staging_root(target: DeviceTarget, base: Path | None = None) -> Path:
-    """The folder on this PC that stands in for the device's ROMs folder."""
+    """Local folder that stands in for the device's ROMs folder."""
     root = base if base is not None else app_data_dir() / "Staging"
     device = _UNSAFE.sub("_", target.device_name).strip(". ") or "Device"
     storage = _UNSAFE.sub("_", target.storage).strip(". ") or "Storage"
@@ -49,8 +43,7 @@ def staging_root(target: DeviceTarget, base: Path | None = None) -> Path:
 
 
 def remote_for(local: Path, staging: Path) -> PurePosixPath | None:
-    """Where on the device a staged file goes, relative to the ROMs folder.
-    None for a file that is not under staging, which stays on this PC."""
+    """Path on the device for a staged file, or None for any other file."""
     try:
         relative = local.relative_to(staging)
     except ValueError:
@@ -67,183 +60,144 @@ class Plan:
     reason: str = ""
 
 
-def _fold(path: PurePosixPath) -> str:
-    """One spelling for a path. The device treats `Game.chd` and `game.chd`
-    as the same file, so the set of what this run sent has to as well."""
-    return str(path).replace("\\", "/").casefold()
+def _taken(sent: Iterable[PurePosixPath], path: PurePosixPath) -> bool:
+    # The device doesn't tell `Game.chd` and `game.chd` apart.
+    wanted = str(path).casefold()
+    return any(str(other).casefold() == wanted for other in sent)
 
 
-def _taken(sent: set, path: PurePosixPath) -> bool:
-    want = _fold(path)
-    return any(_fold(item) == want for item in sent)
+def plan(fs: DeviceFS, remote: PurePosixPath, policy: str, sent: Iterable[PurePosixPath],
+         *, folder: bool = False) -> Plan:
+    """Decide whether to send, replace or rename.
 
-
-def plan(fs: DeviceFS, remote: PurePosixPath, policy: str,
-         sent: set) -> Plan:
-    """What to do about `remote`, given what is on the device and what this
-    run has already sent there."""
+    `sent` is what this run has already sent. With `folder` the result is a folder, and one
+    that is there already gets the files it's missing.
+    """
+    taken = _taken(sent, remote)
     existing = fs.stat(remote)
-    if existing is None and not _taken(sent, remote):
-        return Plan(remote)
     if existing is not None and existing.is_dir:
+        if folder:
+            return Plan(remote, replace=policy == "overwrite")
         raise DeviceError(
             f"There is a folder called {remote.name} on {fs.label} where the file should go.")
+    if existing is None and not taken:
+        return Plan(remote)
     if policy == "skip":
         return Plan(None, reason=f"Already on {fs.label}")
-    if policy == "overwrite" and not _taken(sent, remote):
-        return Plan(remote, replace=existing is not None)
-    # Rename, or an overwrite that would land on something this run wrote a
-    # moment ago, which is another game, not an old copy of this one.
-    counter = 1
-    while True:
-        candidate = remote.with_name(f"{remote.stem}_{counter}{remote.suffix}")
-        if not _taken(sent, candidate) and fs.stat(candidate) is None:
-            return Plan(candidate)
-        counter += 1
+    if policy == "overwrite" and not taken:
+        return Plan(remote, replace=True)
+    # A file from this run is another game, so it is never replaced.
+    for number in itertools.count(1):
+        free = remote.with_name(f"{remote.stem}_{number}{remote.suffix}")
+        if not _taken(sent, free) and fs.stat(free) is None:
+            return Plan(free)
+    raise AssertionError("unreachable")
+
+
+@dataclass
+class _Part:
+    local: Path
+    remote: PurePosixPath
+    size: int
+
+
+def _parts(local: Path, remote: PurePosixPath) -> list[_Part]:
+    """Every file to send, in order.
+
+    A cue or GDI goes after its tracks. The next run looks for it, so a disc that was cut
+    off is sent again.
+    """
+    if local.is_dir():
+        found = [(path, remote.joinpath(*path.relative_to(local).parts))
+                 for path in sorted(local.rglob("*")) if path.is_file()]
+    else:
+        found = [(local.parent.joinpath(*track.parts), remote.parent / track)
+                 for track in relative_tracks(local)]
+        found.append((local, remote))
+    return [_Part(path, there, path.stat().st_size) for path, there in found]
+
+
+def _is_ours(fs: DeviceFS, part: _Part, remote: PurePosixPath) -> bool:
+    """True if a file on the device is left over from an earlier try at the same game.
+
+    Discs can share a folder and both have a `track01.bin`, so the name alone isn't enough.
+    """
+    if remote in part.remote.parents or part.remote.stem.casefold().startswith(
+            remote.stem.casefold()):
+        return True
+    return not any(PurePosixPath(entry.name).suffix.lower() in SHEET_EXTS
+                   for entry in fs.listdir(remote.parent))
 
 
 def send(fs: DeviceFS, local: Path, decided: Plan,
          on_progress: Progress | None = None,
-         cancelled: Cancelled | None = None) -> PurePosixPath:
-    """Copy `local` to where `plan` decided, after checking there is room."""
-    remote = decided.remote
-    if remote is None:
-        raise ValueError("send() called for a job the plan left out")
-    # Before any folder is created or any old copy removed. Stop during the
-    # conversion used to reach here afterwards and delete the game on the
-    # device, then send nothing.
-    if cancelled is not None and cancelled():
-        raise SendCancelled("Stopped before the file was sent.")
-    size = local.stat().st_size
-    freed = 0
-    if decided.replace:
-        old = fs.stat(remote)
-        freed = old.size if old is not None else 0
-    free = fs.free_space()
-    if size + HEADROOM > free + freed:
-        raise DeviceError(
-            f"{local.name} needs {_gb(size)} and {fs.label} has {_gb(free)} left.")
-    fs.mkdirs(remote.parent)
-    if decided.replace and fs.stat(remote) is not None:
-        fs.remove(remote)
-    fs.upload(local, remote, on_progress, cancelled)
-    landed = fs.stat(remote)
-    if landed is None or landed.size != size:
-        raise DeviceError(
-            f"{remote.name} arrived on {fs.label} at the wrong size. "
-            "Unplug the cable, plug it back in and press Start again.")
-    return remote
+         cancelled: Cancelled | None = None,
+         sent: Iterable[PurePosixPath] = ()) -> list[PurePosixPath]:
+    """Copy a file, a folder, or a disc with its tracks to the device.
 
-
-def send_disc(fs: DeviceFS, sheet: Path, tracks: list[PurePosixPath], decided: Plan,
-              on_progress: Progress | None = None,
-              cancelled: Cancelled | None = None,
-              sent: set | None = None) -> PurePosixPath:
-    """A cue sheet or GDI and the tracks it lists, which go in the same folder
-    under their own names because that is what the sheet says.
-
-    Tracks go first and the sheet last. The sheet is what the next Start
-    looks for, so a disc cut off halfway is sent again rather than mistaken
-    for one already there.
+    Everything that could go wrong is checked before the first file is touched. Returns the
+    files that are on the device now.
     """
-    remote = decided.remote
-    if remote is None:
-        raise ValueError("send_disc() called for a job the plan left out")
+    if decided.remote is None:
+        raise ValueError("this job was left out")
     if cancelled is not None and cancelled():
         raise SendCancelled("Stopped before the file was sent.")
-    claimed = sent if sent is not None else set()
-    parts = [(sheet.parent.joinpath(*track.parts), remote.parent / track) for track in tracks]
-    # A cue names its tracks. Two discs that both say track01.bin cannot share
-    # one folder: replacing the track keeps the cue and loses the other disc.
-    # Refuse before anything is deleted.
-    for _local, there in parts:
-        if _taken(claimed, there):
-            raise DeviceError(
-                f"{there.name} is already used by another disc in this run. "
-                "Put each disc in its own folder.")
-        existing = fs.stat(there)
-        if existing is not None and existing.is_dir:
-            raise DeviceError(
-                f"There is a folder called {there.name} on {fs.label} "
-                "where the track should go.")
-        if existing is not None and not decided.replace:
-            raise DeviceError(
-                f"{there.name} is already on {fs.label}. "
-                "Put each disc in its own folder.")
-    sizes = [local.stat().st_size for local, _ in parts]
-    total = sum(sizes) + sheet.stat().st_size
+    parts = _parts(local, decided.remote)
+    if not parts:
+        raise DeviceError(f"{local.name} is empty.")
+
     freed = 0
-    for _, there in [*parts, (sheet, remote)]:
-        old = fs.stat(there) if decided.replace or there != remote else None
-        freed += old.size if old is not None else 0
+    waiting: list[_Part] = []
+    for part in parts:
+        if _taken(sent, part.remote):
+            raise DeviceError(
+                f"{part.remote.name} is already used by another game in this run. "
+                "Put each game in its own folder.")
+        existing = fs.stat(part.remote)
+        if existing is None or decided.replace:
+            waiting.append(part)
+        if existing is None:
+            continue
+        if existing.is_dir:
+            raise DeviceError(f"There is a folder called {part.remote.name} on {fs.label} "
+                              "where the file should go.")
+        if decided.replace:
+            freed += existing.size
+        elif existing.size != part.size or not _is_ours(fs, part, decided.remote):
+            raise DeviceError(f"{part.remote.name} is already on {fs.label}. "
+                              "Put each game in its own folder.")
+
+    total = sum(part.size for part in waiting)
     free = fs.free_space()
     if total + HEADROOM > free + freed:
-        raise DeviceError(
-            f"{sheet.name} and its tracks need {_gb(total)} and {fs.label} has "
-            f"{_gb(free)} left.")
+        raise DeviceError(f"{local.name} needs {human_size(total)} and {fs.label} has "
+                          f"{human_size(free)} left.")
 
     done = 0
-
-    def scaled(size: int) -> Progress | None:
-        if on_progress is None or total == 0:
-            return on_progress
-        start = done
-        return lambda pct: on_progress(min(100, (start + size * pct // 100) * 100 // total))
-
-    for (local, there), size in zip(parts, sizes, strict=True):
-        send(fs, local, Plan(there, replace=decided.replace), scaled(size), cancelled)
-        done += size
-    return send(fs, sheet, decided, scaled(total - done), cancelled)
-
-
-def send_tree(fs: DeviceFS, folder: Path, remote: PurePosixPath, decided: Plan,
-              on_progress: Progress | None = None,
-              cancelled: Cancelled | None = None,
-              sent: set | None = None) -> list[PurePosixPath]:
-    """Send every file inside an unpacked folder. The folder itself is not a file."""
-    if cancelled is not None and cancelled():
-        raise SendCancelled("Stopped before the file was sent.")
-    files = sorted(path for path in folder.rglob("*") if path.is_file())
-    if not files:
-        raise DeviceError(f"{folder.name} unpacked to an empty folder.")
-    claimed = sent if sent is not None else set()
-    targets: list[tuple[Path, PurePosixPath]] = []
-    for path in files:
-        relative = PurePosixPath(*path.relative_to(folder).parts)
-        there = remote / relative
-        if _taken(claimed, there):
-            raise DeviceError(
-                f"{there.name} is already used by another game in this run.")
-        targets.append((path, there))
-    total = sum(path.stat().st_size for path, _there in targets)
-    free = fs.free_space()
-    if total + HEADROOM > free:
-        raise DeviceError(
-            f"{folder.name} needs {_gb(total)} and {fs.label} has {_gb(free)} left.")
-    done = 0
-    sent_paths: list[PurePosixPath] = []
-    for path, there in targets:
+    for part in waiting:
         if cancelled is not None and cancelled():
             raise SendCancelled("Stopped before the file was sent.")
 
-        def scaled(pct: int, start: int = done, size: int = path.stat().st_size) -> None:
+        def progress(percent: int, before: int = done, size: int = part.size) -> None:
             if on_progress is not None and total:
-                on_progress(min(100, (start + size * pct // 100) * 100 // total))
+                on_progress(min(100, (before + size * percent // 100) * 100 // total))
 
-        send(fs, path, Plan(there, replace=decided.replace),
-             scaled if on_progress is not None else None, cancelled)
-        done += path.stat().st_size
-        sent_paths.append(there)
-    return sent_paths
+        _copy(fs, part, replace=decided.replace, on_progress=progress, cancelled=cancelled)
+        done += part.size
+    return [part.remote for part in parts]
 
 
-def _gb(size: int) -> str:
-    if size >= 1024 ** 3:
-        return f"{size / 1024 ** 3:.1f} GB"
-    return f"{size / 1024 ** 2:.0f} MB"
-
-
-# ------------------------------------------------- reuse a converted copy
+def _copy(fs: DeviceFS, part: _Part, *, replace: bool, on_progress: Progress,
+          cancelled: Cancelled | None) -> None:
+    fs.mkdirs(part.remote.parent)
+    if replace and fs.stat(part.remote) is not None:
+        fs.remove(part.remote)
+    fs.upload(part.local, part.remote, on_progress, cancelled)
+    landed = fs.stat(part.remote)
+    if landed is None or landed.size != part.size:
+        raise DeviceError(
+            f"{part.remote.name} arrived on {fs.label} at the wrong size. "
+            "Unplug the cable, plug it back in and press Start again.")
 
 
 def _marker(staged: Path) -> Path:
@@ -251,8 +205,7 @@ def _marker(staged: Path) -> Path:
 
 
 def fingerprint(source: Path, member: str, fmt: str, options: dict) -> dict:
-    """What a staged file was made from. If any of it changes the file is
-    made again."""
+    """Everything the staged file depends on. If any of it changes, it's converted again."""
     stat = source.stat()
     wanted = {k: v for k, v in options.items()
               if k not in ("on_conflict", "delete_source", "keys_path")}
@@ -283,8 +236,9 @@ def remember(staged: Path, made_from: dict) -> None:
 
 
 def clear(staged: Path) -> None:
-    """Remove a staged file, the tracks it lists if it is a cue sheet, its
-    record, and any folders that leaves empty."""
+    """Delete a staged game and its record, then the folders that leaves empty."""
+    if staged.is_dir():
+        shutil.rmtree(staged, ignore_errors=True)
     for path in (*tracks(staged), _marker(staged), staged):
         with suppress(OSError):
             path.unlink(missing_ok=True)

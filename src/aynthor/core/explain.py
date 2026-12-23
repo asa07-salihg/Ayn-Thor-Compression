@@ -1,18 +1,6 @@
-"""Say what went wrong with a row, in words a first-time user can act on.
+"""Turn a converter's error into something the user can act on.
 
-A failed row used to show the converter's own text, such as a tools folder
-path or `[WinError 112] There is not enough space on the disk`, in a log
-that stays hidden until something fails. Someone filling their first card
-needs three things instead: what happened, what to do about it, and a
-button that does it. The original text is kept for bug reports.
-
-Only failures this app can actually recognise are reworded: the sentence
-every converter shares for a missing program (`converters.base.missing_tool`),
-the missing `prod.keys`, the archive errors `core.unpack` raises, and the
-few Windows errors that a full, locked or busy card produces. Anything else
-is reported as the converter stopping, with its own words underneath.
-
-Windows error numbers seen here (5, 19, 32, 112):
+The Windows error numbers are 5, 19, 32 and 112:
 https://learn.microsoft.com/en-us/windows/win32/debug/system-error-codes--0-499-
 """
 
@@ -24,7 +12,7 @@ from enum import Enum
 
 
 class Fix(str, Enum):
-    """The one action that would most likely make the row work."""
+    """What the button in the message does."""
 
     NONE = "none"
     OPEN_TOOLS = "open_tools"
@@ -49,7 +37,7 @@ class _Rule:
     fix: Fix = Fix.NONE
 
 
-# The marker `missing_tool` writes. Only the text before it names the program.
+# Written by `converters.base.missing_tool`.
 _MISSING_MARK = " is not installed (looked in "
 _MISSING_SUMMARY = "{tool} isn't installed yet."
 _MISSING_ADVICE = (
@@ -71,12 +59,20 @@ _RULES = (
         Fix.GET_7ZIP,
     ),
     _Rule(
-        re.compile(r"\[winerror 112\]|\[errno 28\]|no space left|not enough space",
-                   re.IGNORECASE),
+        re.compile(r"\[winerror 112\]|\[errno 28\]|no space left|not enough space|"
+                   r"\bonly \S+ \S+ is free|\bhas \S+( \S+)? left\.", re.IGNORECASE),
         "There isn't enough free space where this game is being saved.",
-        "Free up some space on the card or drive, or choose a different place "
-        "in Settings, then press Start again.",
+        "Free up some space there, or choose another place for your games at the "
+        "bottom of the window. Then press Start again.",
         Fix.OPEN_FOLDER,
+    ),
+    _Rule(
+        re.compile(r"isn't connected|stopped responding|unlock it and choose|"
+                   r"at the wrong size", re.IGNORECASE),
+        "The app can't reach your handheld.",
+        "Check the cable, unlock the handheld and choose File transfer in its USB "
+        "notification. Then press Start again. Games that were already converted go "
+        "across without converting them again.",
     ),
     _Rule(
         re.compile(r"\[winerror 3[23]\]|being used by another process", re.IGNORECASE),
@@ -99,7 +95,7 @@ _RULES = (
         "The download may be damaged or incomplete. Try downloading it again.",
     ),
     _Rule(
-        re.compile(r"cannot be unpacked|already a z3ds|open works on", re.IGNORECASE),
+        re.compile(r"can't be converted back|already a z3ds", re.IGNORECASE),
         "This file can't be turned into that.",
         "Click the Becomes cell on this row and pick another option.",
     ),
@@ -120,7 +116,7 @@ _GENERIC = _Rule(
 
 
 def explain_failure(message: str) -> Explanation:
-    """What the user should read instead of `message`, which is kept as details."""
+    """What to show for `message`. The original text is kept as details."""
     tool = _missing_tool_name(message)
     if tool:
         return Explanation(
@@ -132,7 +128,7 @@ def explain_failure(message: str) -> Explanation:
 
 
 def all_wording() -> list[str]:
-    """Every sentence this module can show, so tests can read them all."""
+    """Every sentence this module can show, for the tests."""
     texts = [_MISSING_SUMMARY, _MISSING_ADVICE, _GENERIC.summary, _GENERIC.advice]
     for rule in _RULES:
         texts += [rule.summary, rule.advice]
@@ -144,6 +140,5 @@ def _missing_tool_name(message: str) -> str:
     if not found:
         return ""
     lines = head.splitlines() or [""]
-    # A caller may prefix the converter's sentence ("Could not unpack: ..."),
-    # and no program name contains ": ".
+    # The line can start with something like "Could not unpack: ".
     return lines[-1].rsplit(": ", 1)[-1].strip()

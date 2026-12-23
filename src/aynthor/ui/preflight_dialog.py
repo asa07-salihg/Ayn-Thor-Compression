@@ -1,22 +1,10 @@
-"""Before Start: what would go wrong, with a button that fixes each thing.
-
-`core.preflight` finds the problems; this is the window that asks about
-them. Each one gets a plain sentence, a fix (install the programs, choose
-`prod.keys`) and a way to leave those files out of this run. Start stays
-disabled until every problem that would fail a row is fixed or skipped,
-so nobody watches a batch turn red for a reason the app already knew.
-
-The delete-sources warning lives here too. It used to be a separate box
-that appeared after Start, and now it is one more line to read before
-anything is touched.
-"""
+"""Problems found before Start, each with a way to fix it or leave its files out."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QDialog,
@@ -31,22 +19,11 @@ from PySide6.QtWidgets import (
 
 from aynthor.core.preflight import Problem, ProblemKind
 from aynthor.core.settings import FormatSettings
+from aynthor.core.text import counted
 from aynthor.core.tools.manifest import SPECS_BY_KEY
-from aynthor.ui import icons
 from aynthor.ui.tools_dialog import InstallWorker
 
 _OPEN, _FIXED, _SKIPPED = "open", "fixed", "skipped"
-
-_PROBLEM_ICONS = {
-    ProblemKind.DEVICE_NOT_READY: ("sd-card", "warn"),
-    ProblemKind.MISSING_TOOLS: ("package", "warn"),
-    ProblemKind.NO_SWITCH_KEYS: ("key", "warn"),
-    ProblemKind.UNKNOWN_PLATFORM: ("help", "textSecond"),
-}
-
-
-def _files(count: int) -> str:
-    return f"{count} file{'s' if count != 1 else ''}"
 
 
 def _joined(names: list[str]) -> str:
@@ -56,21 +33,21 @@ def _joined(names: list[str]) -> str:
 
 
 def describe(problem: Problem) -> str:
-    """The sentence shown for a problem."""
     count = len(problem.rows)
     needs = "needs" if count == 1 else "need"
     if problem.kind is ProblemKind.DEVICE_NOT_READY:
-        return f"{problem.detail} ({_files(count)} {'is' if count == 1 else 'are'} waiting for it.)"
+        waiting = "is" if count == 1 else "are"
+        return f"{problem.detail} ({counted(count, 'file')} {waiting} waiting for it.)"
     if problem.kind is ProblemKind.MISSING_TOOLS:
         names = [SPECS_BY_KEY[key].label if key in SPECS_BY_KEY else key
                  for key in problem.tools]
         verb = "isn't" if len(names) == 1 else "aren't"
-        return (f"{_files(count)} {needs} {_joined(names)} to convert, and "
+        return (f"{counted(count, 'file')} {needs} {_joined(names)} to convert, and "
                 f"{'it' if len(names) == 1 else 'they'} {verb} installed yet.")
     if problem.kind is ProblemKind.NO_SWITCH_KEYS:
-        return (f"{count} Switch file{'s' if count != 1 else ''} {needs} a prod.keys "
+        return (f"{counted(count, 'Switch file')} {needs} a prod.keys "
                 "file from your own Switch.")
-    return (f"The app couldn't tell which console {_files(count)} "
+    return (f"The app couldn't tell which console {counted(count, 'file')} "
             f"{'is' if count == 1 else 'are'} for, so "
             f"{'it' if count == 1 else 'they'} would be saved next to the original "
             "instead of in your ROMs folder. To fix that, close this and click Choose... "
@@ -135,8 +112,6 @@ class PreflightDialog(QDialog):
 
         self._refresh()
 
-    # ----------------------------------------------------------------- cards
-
     def _problem_card(self, problem: Problem) -> QWidget:
         card = QFrame()
         card.setProperty("role", "card")
@@ -144,17 +119,9 @@ class PreflightDialog(QDialog):
         column.setContentsMargins(14, 12, 14, 12)
         column.setSpacing(8)
 
-        top = QHBoxLayout()
-        top.setSpacing(12)
-        icon_name, colour = _PROBLEM_ICONS[problem.kind]
-        badge = QLabel()
-        badge.setPixmap(icons.pixmap(icon_name, colour, 24, self.devicePixelRatioF()))
-        badge.setAlignment(Qt.AlignmentFlag.AlignTop)
-        top.addWidget(badge)
         text = QLabel(describe(problem))
         text.setWordWrap(True)
-        top.addWidget(text, stretch=1)
-        column.addLayout(top)
+        column.addWidget(text)
 
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -213,10 +180,8 @@ class PreflightDialog(QDialog):
         self.start_button.setEnabled(not busy and self.ready())
         self.cancel_button.setEnabled(not busy)
 
-    # --------------------------------------------------------------- choices
-
     def ready(self) -> bool:
-        """Every problem that would fail a row is fixed or skipped."""
+        """True once everything that would fail is fixed or left out."""
         return all(self._state[kind] != _OPEN
                    for kind, problem in self._problems.items() if problem.blocking)
 
@@ -257,8 +222,6 @@ class PreflightDialog(QDialog):
                 self._rows[kind]["text"].setText(describe(still[kind]))
         self._refresh()
 
-    # ------------------------------------------------------------ installing
-
     def _install(self) -> None:
         widgets = self._rows[ProblemKind.MISSING_TOOLS]
         self._notes[ProblemKind.MISSING_TOOLS] = "Installing..."
@@ -267,8 +230,7 @@ class PreflightDialog(QDialog):
         self._worker = InstallWorker()
         self._worker.log.connect(self._install_progress)
         self._worker.done.connect(self._installed)
-        # `done` is emitted from inside the thread, which may still be running
-        # when it arrives; Start is re-enabled only once it has really stopped.
+        # `done` arrives before the thread has ended.
         self._worker.finished.connect(self._refresh)
         self._worker.start()
         self._refresh()

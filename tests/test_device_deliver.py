@@ -1,4 +1,4 @@
-"""Deciding whether to send a game, and sending it, against an in-memory device."""
+"""Sending games to a device in memory."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from aynthor.core.device import DeviceError, DeviceTarget, MemoryFS, deliver
+from aynthor.core.device import DeviceError, DeviceTarget, deliver
+from memory_fs import MemoryFS
 
 P = PurePosixPath
 TARGET = DeviceTarget("id", "AYN Thor", "disk", "ROMs")
@@ -52,8 +53,7 @@ def test_rename_finds_a_free_name_on_the_device(tmp_path):
 
 
 def test_overwrite_never_lands_on_what_this_run_just_sent(tmp_path):
-    """Two rows heading for one path in one batch are two games, not an old
-    copy and a new one."""
+    """Two rows with the same path in one run are two games."""
     fs = MemoryFS("AYN Thor")
     sent = {P("psx/Game.chd")}
     fs.write(P("psx/Game.chd"), b"first")

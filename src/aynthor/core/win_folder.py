@@ -1,35 +1,31 @@
-"""Pick a folder, including a handheld Windows shows under This PC.
+"""The Windows folder window, set up so a handheld on USB can be chosen.
 
-Qt's folder dialog asks for filesystem folders only. That flag hides a
-device such as the AYN Thor, which File Explorer lists under This PC but
-which has no drive letter. The dialog here is the same Windows picker
-with that flag turned off, and it accepts the folder that is already open.
+Qt's own folder dialog only shows drives. A handheld is listed under This PC but has no
+drive letter, so for that the Windows dialog has to be called directly.
 """
 
 from __future__ import annotations
 
-import sys
-from ctypes import (
-    POINTER,
-    Structure,
-    byref,
-    c_long,
-    c_ubyte,
-    c_uint16,
-    c_uint32,
-    c_void_p,
-    c_wchar_p,
-    cast,
-    sizeof,
-    wstring_at,
-)
+import ctypes
+from collections.abc import Callable
+from ctypes import POINTER, byref, c_uint32, c_void_p, c_wchar_p
 from dataclasses import dataclass
+from typing import Any
 
-# FILEOPENDIALOGOPTIONS. FOS_FORCEFILESYSTEM hides a handheld that has no
-# drive letter. FOS_FILEMUSTEXIST makes Select Folder look for a child with
-# the open folder's name ("ROMs. The folder name is not valid").
-# FOS_PATHMUSTEXIST refuses a folder that has no drive letter, so the ROMs
-# folder on the handheld can be seen and still cannot be chosen.
+from aynthor.core.device.com import (
+    COINIT_APARTMENTTHREADED,
+    FUNCTYPE,
+    GUID,
+    HRESULT,
+    Com,
+    ComError,
+    Interface,
+    IUnknown,
+    Ole32,
+    Runtime,
+    create,
+)
+
 FOS_NOCHANGEDIR = 0x00000008
 FOS_PICKFOLDERS = 0x00000020
 FOS_FORCEFILESYSTEM = 0x00000040
@@ -37,33 +33,32 @@ FOS_PATHMUSTEXIST = 0x00000800
 FOS_FILEMUSTEXIST = 0x00001000
 
 _SIGDN_NORMALDISPLAY = 0
-_SIGDN_FILESYSPATH = 0x80058000
 _SIGDN_PARSING = 0x80028000
-_IID_IUnknown = "{00000000-0000-0000-C000-000000000046}"
-_IID_IFileDialogEvents = "{973510DB-7D7F-452B-8975-74A85828D354}"
-_E_NOINTERFACE = 0x80004002
+_SIGDN_FILESYSPATH = 0x80058000
 _CANCELLED = 0x800704C7
-_CLSCTX_INPROC_SERVER = 1
+_E_NOINTERFACE = -2147467262      # 0x80004002
 _THIS_PC = "20D04FE0-3AEA-1069-A2D8-08002B30309D"
 
-_CLSID_FileOpenDialog = "{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}"
-_IID_IFileOpenDialog = "{D57C7288-D4AD-4768-BE02-9D969532D960}"
-_IID_IShellItem = "{43826D1E-E718-42EE-BC55-A1E261C37BFE}"
+CLSID_FileOpenDialog = "{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}"
 
-_HRESULT = c_long
-_DWORD = c_uint32
-_WORD = c_uint16
-_BYTE = c_ubyte
-_HWND = c_void_p
+# Only up to the last method used here.
+IFileOpenDialog = Interface("IFileOpenDialog", "{D57C7288-D4AD-4768-BE02-9D969532D960}", (
+    "Show", "SetFileTypes", "SetFileTypeIndex", "GetFileTypeIndex", "Advise", "Unadvise",
+    "SetOptions", "GetOptions", "SetDefaultFolder", "SetFolder", "GetFolder",
+    "GetCurrentSelection", "SetFileName", "GetFileName", "SetTitle", "SetOkButtonLabel",
+    "SetFileNameLabel", "GetResult"))
+IFileDialogEvents = Interface("IFileDialogEvents", "{973510DB-7D7F-452B-8975-74A85828D354}", (
+    "OnFileOk", "OnFolderChanging", "OnFolderChange", "OnSelectionChange", "OnShareViolation",
+    "OnTypeChange", "OnOverwrite"))
+IShellItem = Interface("IShellItem", "{43826D1E-E718-42EE-BC55-A1E261C37BFE}", (
+    "BindToHandler", "GetParent", "GetDisplayName", "GetAttributes", "Compare"))
 
 
 @dataclass(frozen=True)
 class PickedFolder:
-    """What the user chose.
+    """A folder on this PC, or the names that lead to one on a device.
 
-    `path` is a normal folder on this PC. `names` is the display path under
-    This PC when the folder has no drive letter, for example
-    ("AYN Thor", "disk", "ROMs").
+    For a device `path` is empty and `names` is something like ("AYN Thor", "disk", "ROMs").
     """
 
     path: str = ""
@@ -73,377 +68,176 @@ class PickedFolder:
         return bool(self.path or self.names)
 
 
-class _GUID(Structure):
-    _fields_ = [
-        ("Data1", _DWORD),
-        ("Data2", _WORD),
-        ("Data3", _WORD),
-        ("Data4", _BYTE * 8),
-    ]
-
-
 def folder_options(current: int) -> int:
-    """Flags for a folder picker that lists a USB handheld and accepts it.
+    """Dialog options that allow a folder without a drive letter.
 
-    `FOS_FORCEFILESYSTEM` is cleared so This PC shows the handheld.
-    `FOS_FILEMUSTEXIST` is cleared so Select Folder accepts the open folder
-    instead of looking for a child with the same name. `FOS_PATHMUSTEXIST`
-    is cleared so a folder with no drive letter, such as ROMs on the
-    handheld, can be the result.
+    FORCEFILESYSTEM hides the handheld and PATHMUSTEXIST refuses its folders. FILEMUSTEXIST
+    makes the dialog look for ROMs/ROMs when ROMs is already open.
     """
-    options = current | FOS_PICKFOLDERS | FOS_NOCHANGEDIR
-    return options & ~FOS_FORCEFILESYSTEM & ~FOS_FILEMUSTEXIST & ~FOS_PATHMUSTEXIST
+    wanted = current | FOS_PICKFOLDERS | FOS_NOCHANGEDIR
+    return wanted & ~(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST)
 
 
 def win_pick_folder(hwnd: int, title: str) -> PickedFolder | None:
-    """The folder the user chose, or None if they cancelled.
+    """Show the dialog. None means it was cancelled.
 
-    Raises OSError when the Windows dialog itself cannot be created.
+    Raises OSError if Windows can't show it.
     """
-    if sys.platform != "win32":
-        raise OSError("Windows folder dialog is only available on Windows")
-
-    from ctypes import windll
-
-    ole32 = windll.ole32
-    shell32 = windll.shell32
-    dialog = _create_dialog(ole32)
+    runtime = Ole32()
+    runtime.initialize(COINIT_APARTMENTTHREADED)
     try:
-        _set_options(dialog, folder_options(_get_options(dialog)))
-        _set_title(dialog, title)
-        _set_folder(shell32, ole32, dialog, "::{" + _THIS_PC + "}")
-        events, cookie = _advise(dialog)
+        return pick(runtime, hwnd, title, _this_pc(runtime))
+    finally:
+        runtime.uninitialize()
+
+
+def pick(runtime: Runtime, hwnd: int, title: str, start: Com | None) -> PickedFolder | None:
+    with create(runtime, CLSID_FileOpenDialog, IFileOpenDialog) as dialog:
+        options = c_uint32()
+        dialog.call("GetOptions", (c_void_p,), byref(options))
+        dialog.call("SetOptions", (c_uint32,), folder_options(options.value))
+        dialog.raw("SetTitle", (c_wchar_p,), title)
+        if start is not None:
+            with start:
+                dialog.raw("SetFolder", (c_void_p,), start.address)
+
+        events = _Events(runtime)
+        cookie = c_uint32()
+        listening = dialog.raw("Advise", (c_void_p, c_void_p), events.address, byref(cookie)) >= 0
         try:
-            shown = _show(dialog, hwnd)
+            shown = dialog.raw("Show", (c_void_p,), hwnd)
         finally:
-            _unadvise(dialog, cookie)
-            _drop_events(events)
+            if listening:
+                dialog.raw("Unadvise", (c_uint32,), cookie.value)
         if shown & 0xFFFFFFFF == _CANCELLED:
             return None
         if shown != 0:
-            raise OSError(f"The folder dialog failed ({shown & 0xFFFFFFFF:#x})")
-        item = _result(dialog)
-        try:
-            filesystem = _display_name(item, _SIGDN_FILESYSPATH)
-            if filesystem:
-                return PickedFolder(path=filesystem)
-            return PickedFolder(names=_breadcrumb(item))
-        finally:
-            _release(item)
-    finally:
-        _release(dialog)
+            raise ComError(shown, "IFileOpenDialog.Show")
+
+        with dialog.get("GetResult", IShellItem) as item:
+            path = _display_name(item, _SIGDN_FILESYSPATH)
+            return PickedFolder(path=path) if path else PickedFolder(names=_names(item))
 
 
-def _guid(ole32, text: str) -> _GUID:
-    value = _GUID()
-    if ole32.CLSIDFromString(text, byref(value)) != 0:
-        raise OSError(f"Bad COM id {text}")
-    return value
-
-
-def _vtable(unknown):
-    return cast(cast(unknown, POINTER(c_void_p))[0], POINTER(c_void_p))
-
-
-def _create_dialog(ole32):
-    ole32.CoInitialize(None)
-    ole32.CLSIDFromString.argtypes = [c_wchar_p, POINTER(_GUID)]
-    ole32.CLSIDFromString.restype = _HRESULT
-    ole32.CoCreateInstance.argtypes = [
-        POINTER(_GUID), c_void_p, _DWORD, POINTER(_GUID), POINTER(c_void_p)]
-    ole32.CoCreateInstance.restype = _HRESULT
-    clsid = _guid(ole32, _CLSID_FileOpenDialog)
-    iid = _guid(ole32, _IID_IFileOpenDialog)
-    dialog = c_void_p()
-    hr = ole32.CoCreateInstance(
-        byref(clsid), None, _CLSCTX_INPROC_SERVER, byref(iid), byref(dialog))
-    if hr != 0 or not dialog.value:
-        raise OSError(f"Could not open the Windows folder dialog ({hr & 0xFFFFFFFF:#x})")
-    return dialog
-
-
-def _get_options(dialog) -> int:
-    from ctypes import WINFUNCTYPE
-
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, POINTER(_DWORD))(_vtable(dialog)[10])
-    value = _DWORD()
-    if fn(dialog, byref(value)) != 0:
-        raise OSError("Could not read the folder dialog options")
-    return int(value.value)
-
-
-def _set_options(dialog, options: int) -> None:
-    from ctypes import WINFUNCTYPE
-
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, _DWORD)(_vtable(dialog)[9])
-    if fn(dialog, _DWORD(options)) != 0:
-        raise OSError("Could not set the folder dialog options")
-
-
-def _set_title(dialog, title: str) -> None:
-    from ctypes import WINFUNCTYPE
-
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, c_wchar_p)(_vtable(dialog)[17])
-    fn(dialog, title)
-
-
-def _set_file_name(dialog, name: str) -> None:
-    from ctypes import WINFUNCTYPE
-
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, c_wchar_p)(_vtable(dialog)[15])
-    fn(dialog, name)
-
-
-def _dialog_item(dialog, index: int):
-    from ctypes import WINFUNCTYPE
-
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, POINTER(c_void_p))(_vtable(dialog)[index])
-    item = c_void_p()
-    if fn(dialog, byref(item)) != 0 or not item.value:
+def _this_pc(runtime: Runtime) -> Com | None:
+    shell32 = ctypes.WinDLL("shell32")  # type: ignore[attr-defined,unused-ignore]
+    parse = shell32.SHCreateItemFromParsingName
+    parse.argtypes = [c_wchar_p, c_void_p, c_void_p, c_void_p]
+    parse.restype = HRESULT
+    out = c_void_p()
+    iid = GUID.of(IShellItem.iid)
+    if parse(f"::{{{_THIS_PC}}}", None, byref(iid), byref(out)) < 0 or not out.value:
         return None
-    return item
+    return Com(out.value, IShellItem, runtime)
 
 
-def _parent(item):
-    from ctypes import WINFUNCTYPE
-
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, POINTER(c_void_p))(_vtable(item)[4])
-    parent = c_void_p()
-    if fn(item, byref(parent)) != 0 or not parent.value:
-        return None
-    return parent
-
-
-def _display_name(item, kind: int) -> str:
-    if not item:
+def _display_name(item: Com, kind: int) -> str:
+    out = c_void_p()
+    if item.raw("GetDisplayName", (c_uint32, c_void_p), kind, byref(out)) != 0:
         return ""
-    from ctypes import WINFUNCTYPE, windll
+    return item.take_string(out.value)
 
-    ole32 = windll.ole32
-    ole32.CoTaskMemFree.argtypes = [c_void_p]
-    ole32.CoTaskMemFree.restype = None
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, _DWORD, POINTER(c_void_p))(_vtable(item)[5])
-    raw = c_void_p()
-    if fn(item, _DWORD(kind), byref(raw)) != 0 or not raw.value:
-        return ""
+
+def _item(owner: Com, method: str) -> Com | None:
     try:
-        return wstring_at(raw.value)
-    finally:
-        ole32.CoTaskMemFree(raw)
+        return owner.get(method, IShellItem)
+    except ComError:
+        return None
 
 
-def _breadcrumb(item) -> tuple[str, ...]:
-    """Display names from the device down to the chosen folder.
-
-    This PC itself is not included. The first name is the device, then the
-    storage, then the folders under it.
-    """
+def _names(item: Com) -> tuple[str, ...]:
+    """Names from the device down to `item`, without This PC."""
     names: list[str] = []
-    current = item
-    opened: list = []
-    for _level in range(16):
-        parsing = _display_name(current, _SIGDN_PARSING).upper()
-        if _THIS_PC in parsing:
+    parents: list[Com] = []
+    current: Com | None = item
+    while current is not None and len(names) < 16:
+        # A device's own parsing name starts with This PC as well, so look at the end.
+        if _display_name(current, _SIGDN_PARSING).upper().endswith(_THIS_PC + "}"):
             break
         name = _display_name(current, _SIGDN_NORMALDISPLAY)
         if name:
             names.append(name)
-        parent = _parent(current)
-        if parent is None:
-            break
-        opened.append(parent)
-        current = parent
-    for parent in opened:
-        _release(parent)
-    names.reverse()
-    return tuple(names)
+        current = _item(current, "GetParent")
+        if current is not None:
+            parents.append(current)
+    for parent in parents:
+        parent.release()
+    return tuple(reversed(names))
 
 
-def _clear_name_if_it_names_the_open_folder(dialog) -> None:
-    """Select Folder was treating the open folder's name as a child folder.
+class _Object(ctypes.Structure):
+    _fields_ = [("table", c_void_p), ("refs", c_uint32)]
 
-    Navigating into ROMs left "ROMs" in the box. Select Folder then looked
-    for ROMs\\ROMs and said the name was not valid. An empty box means the
-    folder that is already open. A different name is a child the user
-    clicked, and that one is kept.
+
+class _Events:
+    """Our IFileDialogEvents, which keeps the name box empty for the open folder.
+
+    After opening ROMs the box says "ROMs", and Select Folder would then look for a ROMs folder
+    inside it. The name of another folder that was clicked is left alone.
+
+    This object has to stay referenced until Unadvise.
     """
-    current = _dialog_item(dialog, 13)
-    selected = _dialog_item(dialog, 14)
-    try:
-        current_name = _display_name(current, _SIGDN_NORMALDISPLAY)
-        selected_name = _display_name(selected, _SIGDN_NORMALDISPLAY)
-    finally:
-        _release(current)
-        _release(selected)
-    if current_name and selected_name and current_name.casefold() == selected_name.casefold():
-        _set_file_name(dialog, "")
 
+    def __init__(self, runtime: Runtime) -> None:
+        self._runtime = runtime
+        pointer = c_void_p
+        handlers: tuple[tuple[Callable[..., int], tuple[Any, ...]], ...] = (
+            (self._query_interface, (HRESULT, pointer, pointer, pointer)),
+            (self._add_ref, (c_uint32, pointer)),
+            (self._release, (c_uint32, pointer)),
+            (self._clear_open_folder, (HRESULT, pointer, pointer)),       # OnFileOk
+            (_ignore, (HRESULT, pointer, pointer, pointer)),              # OnFolderChanging
+            (self._clear, (HRESULT, pointer, pointer)),                   # OnFolderChange
+            (self._clear_open_folder, (HRESULT, pointer, pointer)),       # OnSelectionChange
+            (_default, (HRESULT, pointer, pointer, pointer, pointer)),    # OnShareViolation
+            (_ignore, (HRESULT, pointer, pointer)),                       # OnTypeChange
+            (_default, (HRESULT, pointer, pointer, pointer, pointer)),    # OnOverwrite
+        )
+        self._callbacks = [FUNCTYPE(*types)(handler) for handler, types in handlers]
+        self._table = (c_void_p * len(self._callbacks))(
+            *(ctypes.cast(callback, c_void_p).value for callback in self._callbacks))
+        self._object = _Object(ctypes.addressof(self._table), 1)
+        self.address = ctypes.addressof(self._object)
 
-def _on_ok(_this, dialog) -> int:
-    _clear_name_if_it_names_the_open_folder(dialog)
-    return 0
-
-
-def _on_folder_changing(_this, _dialog, _item) -> int:
-    return 0
-
-
-def _on_folder_change(_this, dialog) -> int:
-    _set_file_name(dialog, "")
-    return 0
-
-
-def _on_selection_change(_this, dialog) -> int:
-    _clear_name_if_it_names_the_open_folder(dialog)
-    return 0
-
-
-def _on_share(_this, _dialog, _item, response) -> int:
-    if response:
-        cast(response, POINTER(_DWORD))[0] = 0
-    return 0
-
-
-def _on_type(_this, _dialog) -> int:
-    return 0
-
-
-def _on_overwrite(_this, _dialog, _item, response) -> int:
-    if response:
-        cast(response, POINTER(_DWORD))[0] = 0
-    return 0
-
-
-def _iid_text(riid) -> str:
-    guid = cast(riid, POINTER(_GUID)).contents
-    data = bytes(guid.Data4)
-    tail = data[:2].hex().upper() + "-" + data[2:].hex().upper()
-    return f"{{{guid.Data1:08X}-{guid.Data2:04X}-{guid.Data3:04X}-{tail}}}"
-
-
-def _query_interface(this, riid, out) -> int:
-    name = _iid_text(riid)
-    if name in (_IID_IUnknown.upper(), _IID_IFileDialogEvents.upper()):
-        cast(out, POINTER(c_void_p))[0] = this
-        _add_ref(this)
+    def _query_interface(self, this: int, iid: int, out: int) -> int:
+        known = GUID.from_address(iid) in (GUID.of(IUnknown.iid), GUID.of(IFileDialogEvents.iid))
+        c_void_p.from_address(out).value = this if known else None
+        if not known:
+            return _E_NOINTERFACE
+        self._add_ref(this)
         return 0
-    cast(out, POINTER(c_void_p))[0] = None
-    return _E_NOINTERFACE
+
+    def _add_ref(self, _this: int) -> int:
+        self._object.refs += 1
+        return self._object.refs
+
+    def _release(self, _this: int) -> int:
+        self._object.refs -= 1
+        return self._object.refs
+
+    def _clear(self, _this: int, dialog: int) -> int:
+        Com(dialog, IFileOpenDialog, self._runtime).raw("SetFileName", (c_wchar_p,), "")
+        return 0
+
+    def _clear_open_folder(self, this: int, address: int) -> int:
+        dialog = Com(address, IFileOpenDialog, self._runtime)
+        names = []
+        for method in ("GetFolder", "GetCurrentSelection"):
+            item = _item(dialog, method)
+            if item is None:
+                return 0
+            with item:
+                names.append(_display_name(item, _SIGDN_NORMALDISPLAY).casefold())
+        if names[0] and names[0] == names[1]:
+            self._clear(this, address)
+        return 0
 
 
-class _EventObject(Structure):
-    _fields_ = [("vtbl", POINTER(c_void_p)), ("refs", c_long)]
+def _ignore(*_args: int) -> int:
+    return 0
 
 
-def _event(this) -> _EventObject:
-    return cast(this, POINTER(_EventObject)).contents
-
-
-def _add_ref(this) -> int:
-    obj = _event(this)
-    obj.refs += 1
-    return int(obj.refs)
-
-
-def _release_events(this) -> int:
-    obj = _event(this)
-    obj.refs -= 1
-    return int(obj.refs)
-
-
-# The callbacks and the vtable have to stay alive until Unadvise, or Windows
-# calls into freed memory when the user changes folder.
-_PINNED: dict[int, tuple] = {}
-
-
-def _advise(dialog) -> tuple[int, int]:
-    from ctypes import WINFUNCTYPE, addressof
-
-    specs = (
-        (WINFUNCTYPE(_HRESULT, c_void_p, POINTER(_GUID), POINTER(c_void_p)), _query_interface),
-        (WINFUNCTYPE(c_uint32, c_void_p), _add_ref),
-        (WINFUNCTYPE(c_uint32, c_void_p), _release_events),
-        (WINFUNCTYPE(_HRESULT, c_void_p, c_void_p), _on_ok),
-        (WINFUNCTYPE(_HRESULT, c_void_p, c_void_p, c_void_p), _on_folder_changing),
-        (WINFUNCTYPE(_HRESULT, c_void_p, c_void_p), _on_folder_change),
-        (WINFUNCTYPE(_HRESULT, c_void_p, c_void_p), _on_selection_change),
-        (WINFUNCTYPE(_HRESULT, c_void_p, c_void_p, c_void_p, POINTER(_DWORD)), _on_share),
-        (WINFUNCTYPE(_HRESULT, c_void_p, c_void_p), _on_type),
-        (WINFUNCTYPE(_HRESULT, c_void_p, c_void_p, c_void_p, POINTER(_DWORD)), _on_overwrite),
-    )
-    table = (c_void_p * len(specs))()
-    callbacks = []
-    for index, (proto, func) in enumerate(specs):
-        callback = proto(func)
-        callbacks.append(callback)
-        table[index] = cast(callback, c_void_p).value
-    obj = _EventObject()
-    obj.vtbl = cast(table, POINTER(c_void_p))
-    obj.refs = 1
-    key = addressof(obj)
-    _PINNED[key] = (obj, table, callbacks)
-    cookie = _DWORD()
-    advise = WINFUNCTYPE(_HRESULT, c_void_p, c_void_p, POINTER(_DWORD))(_vtable(dialog)[7])
-    if advise(dialog, c_void_p(key), byref(cookie)) != 0:
-        _PINNED.pop(key, None)
-        return 0, 0
-    return key, int(cookie.value)
-
-
-def _unadvise(dialog, cookie: int) -> None:
-    if not cookie:
-        return
-    from ctypes import WINFUNCTYPE
-
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, _DWORD)(_vtable(dialog)[8])
-    fn(dialog, _DWORD(cookie))
-
-
-def _drop_events(key: int) -> None:
-    _PINNED.pop(key, None)
-
-
-def _set_folder(shell32, ole32, dialog, parsing_name: str) -> None:
-    from ctypes import WINFUNCTYPE
-
-    shell32.SHCreateItemFromParsingName.argtypes = [
-        c_wchar_p, c_void_p, POINTER(_GUID), POINTER(c_void_p)]
-    shell32.SHCreateItemFromParsingName.restype = _HRESULT
-    iid = _guid(ole32, _IID_IShellItem)
-    folder = c_void_p()
-    if shell32.SHCreateItemFromParsingName(parsing_name, None, byref(iid), byref(folder)) != 0:
-        return
-    try:
-        fn = WINFUNCTYPE(_HRESULT, c_void_p, c_void_p)(_vtable(dialog)[12])
-        fn(dialog, folder)
-    finally:
-        _release(folder)
-
-
-def _show(dialog, hwnd: int) -> int:
-    from ctypes import WINFUNCTYPE
-
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, _HWND)(_vtable(dialog)[3])
-    return int(fn(dialog, _HWND(hwnd)))
-
-
-def _result(dialog):
-    from ctypes import WINFUNCTYPE
-
-    fn = WINFUNCTYPE(_HRESULT, c_void_p, POINTER(c_void_p))(_vtable(dialog)[20])
-    item = c_void_p()
-    hr = fn(dialog, byref(item))
-    if hr != 0 or not item.value:
-        raise OSError(f"The folder dialog returned nothing ({hr & 0xFFFFFFFF:#x})")
-    return item
-
-
-def _release(unknown) -> None:
-    if not unknown or not getattr(unknown, "value", None):
-        return
-    from ctypes import WINFUNCTYPE
-
-    WINFUNCTYPE(c_void_p, c_void_p)(_vtable(unknown)[2])(unknown)
-
-
-assert sizeof(_GUID) == 16
+def _default(_this: int, _dialog: int, _item: int, response: int | None) -> int:
+    if response:
+        ctypes.cast(response, POINTER(c_uint32))[0] = 0
+    return 0

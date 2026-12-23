@@ -1,25 +1,9 @@
-"""Build the application icon and the README / social images from the SVG logo.
+"""Make app.ico and the images for GitHub from the SVG logos.
 
-Windows wants an .ico holding every size it might show: 16 px in a title bar,
-32 px on the taskbar, 256 px in Explorer's large view. The logo is a game card
-squashed between two bars and squinting about it, and those squinting eyes
-turn into an X below 40 px. So there are two drawings: `logo.svg` for the
-large sizes, and `logo-small.svg`, with plain dashes for eyes, for the small
-ones. This renders both and packs them into
-`app.ico`, which PyInstaller embeds in the exe and the window uses as its
-icon.
+    python scripts/make_icons.py
 
-It also writes the images the GitHub page uses:
-
-* `docs/images/logo.png` for the README mark
-* `docs/images/banner.png` for the top of the README
-* `docs/images/social-preview.png` for the repository link preview
-
-Run `python scripts/make_icons.py` after editing either SVG, and commit the
-files it writes.
-
-ICO layout (ICONDIR, ICONDIRENTRY, PNG payloads):
-https://learn.microsoft.com/en-us/previous-versions/ms997538(v=msdn.10)
+Run it after changing `logo.svg` or `logo-small.svg`, which is used below 40 px, or the
+screenshot `docs/images/ui-dark.png`. Commit the files it writes.
 """
 
 from __future__ import annotations
@@ -36,11 +20,9 @@ DOCS = ROOT / "docs" / "images"
 SMALL_SIZES = (16, 20, 24, 32)
 LARGE_SIZES = (40, 48, 64, 128, 256)
 
-# Brand colours from logo.svg
-BG = (22, 18, 16)
-ACCENT = (238, 90, 36)
-TITLE = (255, 248, 240)
-SUBTITLE = (255, 210, 180)
+BG = (32, 32, 32)
+TITLE = (255, 255, 255)
+SUBTITLE = (190, 190, 190)
 
 
 def render(svg: Path, size: int):
@@ -101,79 +83,48 @@ def _load_fonts() -> tuple[str, str]:
     regular_id = QFontDatabase.addApplicationFont(str(fonts / "segoeui.ttf"))
     bold_id = QFontDatabase.addApplicationFont(str(fonts / "segoeuib.ttf"))
     if regular_id < 0 or bold_id < 0:
-        raise SystemExit("Could not load Segoe UI from C:\\Windows\\Fonts")
+        return "Inter", "Inter"      # not on Windows
     regular = QFontDatabase.applicationFontFamilies(regular_id)[0]
     bold = QFontDatabase.applicationFontFamilies(bold_id)[0]
     _FONT_FAMILIES = (regular, bold)
     return _FONT_FAMILIES
 
 
-def compose_card(
-    width: int,
-    height: int,
-    logo_size: int,
-    title: str,
-    subtitle: str,
-    title_px: int,
-    subtitle_px: int,
-):
-    """Logo on the left, title and subtitle on the right, on the dark background."""
-    from PySide6.QtCore import QPointF, QRectF
-    from PySide6.QtGui import (
-        QFont,
-        QImage,
-        QPainter,
-        QPainterPath,
-        QRadialGradient,
-    )
+def compose_card(width: int, height: int, title_px: int):
+    """The title on the left and the window on the right, cut off by the edge."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QFont, QImage, QPainter
 
     regular_family, bold_family = _load_fonts()
-
     image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(_qcolor(BG))
-
     painter = QPainter(image)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
 
-    left_glow = QRadialGradient(QPointF(width * 0.22, height * 0.5), width * 0.45)
-    left_glow.setColorAt(0.0, _qcolor(ACCENT, 55))
-    left_glow.setColorAt(1.0, _qcolor(ACCENT, 0))
-    painter.fillRect(image.rect(), left_glow)
+    window = QImage(str(DOCS / "ui-dark.png")).scaledToWidth(
+        round(width * 0.66), Qt.TransformationMode.SmoothTransformation)
+    left, top = round(width * 0.5), round(height * 0.14)
+    painter.setPen(_qcolor((74, 74, 74)))
+    painter.drawRect(left - 1, top - 1, window.width() + 1, window.height() + 1)
+    painter.drawImage(left, top, window)
 
-    right_glow = QRadialGradient(QPointF(width * 0.85, height * 0.35), width * 0.4)
-    right_glow.setColorAt(0.0, _qcolor(ACCENT, 28))
-    right_glow.setColorAt(1.0, _qcolor(ACCENT, 0))
-    painter.fillRect(image.rect(), right_glow)
-
-    logo = render(ASSETS / "logo.svg", logo_size)
-    left = int(width * 0.07)
-    top = (height - logo_size) // 2
-    clip = QPainterPath()
-    radius = max(12.0, logo_size / 5.0)
-    clip.addRoundedRect(QRectF(left, top, logo_size, logo_size), radius, radius)
-    painter.setClipPath(clip)
-    painter.drawImage(left, top, logo)
-    painter.setClipping(False)
-
-    title_font = QFont(bold_family)
-    title_font.setPixelSize(title_px)
-    title_font.setBold(True)
-    sub_font = QFont(regular_family)
-    sub_font.setPixelSize(subtitle_px)
-
-    text_x = left + logo_size + int(width * 0.035)
-    text_y = top + int(logo_size * 0.28)
-    painter.setPen(_qcolor(TITLE))
-    painter.setFont(title_font)
-    painter.drawText(text_x, text_y, title)
-
-    painter.setPen(_qcolor(SUBTITLE))
-    painter.setFont(sub_font)
-    painter.drawText(text_x, text_y + title_px + int(height * 0.06), subtitle)
-
-    painter.fillRect(0, height - 6, width, 6, _qcolor(ACCENT))
+    logo_size = round(title_px * 1.6)
+    margin = round(width * 0.05)
+    middle = height // 2
+    painter.drawImage(margin, middle - logo_size - title_px // 2,
+                      render(ASSETS / "logo.svg", logo_size))
+    for family, bold, size, colour, y, text in (
+        (bold_family, True, title_px, TITLE, middle, "Ayn Thor Compression"),
+        (regular_family, False, round(title_px * 0.5), SUBTITLE,
+         middle + round(title_px * 1.5), "Compress ROMs and send them to a handheld"),
+    ):
+        font = QFont(family)
+        font.setPixelSize(size)
+        font.setBold(bold)
+        painter.setFont(font)
+        painter.setPen(_qcolor(colour))
+        painter.drawText(QRectF(margin, y, left - margin, title_px * 1.4),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
     painter.end()
     return image
 
@@ -186,23 +137,10 @@ def write_docs_images() -> list[Path]:
     logo.write_bytes(png_bytes(render(ASSETS / "logo.svg", 256)))
     written.append(logo)
 
-    banner = DOCS / "banner.png"
-    banner.write_bytes(png_bytes(compose_card(
-        1280, 400, 180,
-        "Ayn Thor Compression",
-        "Shrink ROMs. Send them to your handheld.",
-        title_px=54, subtitle_px=26,
-    )))
-    written.append(banner)
-
-    social = DOCS / "social-preview.png"
-    social.write_bytes(png_bytes(compose_card(
-        1280, 640, 220,
-        "Ayn Thor Compression",
-        "Free Windows app for CHD, RVZ, NSZ, ZCCI and more",
-        title_px=64, subtitle_px=30,
-    )))
-    written.append(social)
+    for name, height in (("banner.png", 400), ("social-preview.png", 640)):
+        path = DOCS / name
+        path.write_bytes(png_bytes(compose_card(1280, height, title_px=44)))
+        written.append(path)
     return written
 
 

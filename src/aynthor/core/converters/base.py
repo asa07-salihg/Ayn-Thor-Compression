@@ -1,14 +1,4 @@
-"""What every converter shares: the interface, progress parsing, small helpers.
-
-Nine converters wrap nine command-line tools that agree on almost nothing.
-What they do agree on is the shape of the work -- validate, run, report --
-and the fact that each prints a percentage somewhere in its output. Pulling
-that into a base class is what keeps the queue's progress column working
-the same way for chdman, DolphinTool and 7-Zip alike.
-
-The individual tools' flags are documented in each converter, with a link to
-each project's own reference.
-"""
+"""The converter base class and what the converters share."""
 
 from __future__ import annotations
 
@@ -17,22 +7,20 @@ import re
 import shutil
 import subprocess
 import threading
-from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from aynthor.core.models import CompressionFormat, ConversionJob, ConversionMode
 from aynthor.core.sheets import is_sheet, missing_track, relative_tracks
+from aynthor.core.system import run_tool, tool_path
 
-# Deliberately loose: chdman prints "Compressing, 42.3% complete", DolphinTool
-# prints a bare "42%", 7-Zip prints "42% 12 - name". One number followed by a
-# percent sign is the only thing all of them have in common.
+# Matches "Compressing, 42.3% complete", "42%" and "42% 12 - name".
 _PERCENT = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*%")
 
 
 def parse_progress(line: str) -> int | None:
-    """Pull a 0-100 percentage out of a tool's output line, if there is one."""
+    """The percentage in a line of tool output, or None."""
     match = _PERCENT.search(line)
     if not match:
         return None
@@ -44,11 +32,7 @@ def is_decompress(job: ConversionJob) -> bool:
 
 
 def missing_tool(name: str, folder: Path) -> str:
-    """What a converter reports when the program it drives is not there.
-
-    Every converter uses this one wording because `core.explain` recognises
-    it and offers the Tools window instead of a folder path.
-    """
+    """`core.explain` recognises this sentence and offers the Tools window."""
     return f"{name} is not installed (looked in {folder}). Open Tools to install it."
 
 
@@ -56,19 +40,10 @@ def place_file(
     job: ConversionJob,
     on_progress: Callable[[int], None] | None = None,
 ) -> tuple[bool, str]:
-    """Copy the input next to where the converter would have written it.
+    """Copy a file that needs no converting to its output path.
 
-    Used when the file is already the container this platform wants and only
-    the folder differs: `snes/Game.7z` becoming `snes/Game.7z/Game.7z`.
-    Archiving it again would nest a 7z inside a 7z; compressing a CHD to CHD
-    would just fail. With delete-source on, the runner turns this into a move.
-
-    On Windows the folder cannot be created while a file of the same name
-    still sits there (a `Game.chd` file in the way of a `Game.chd/` directory). That case
-    moves the file aside, creates the folder, then moves it in.
-
-    `on_progress` is required for large Moves: unpacking a RAR ends at 99%,
-    and a silent copy of a 14 GB NSP looks frozen until the copy finishes.
+    `Game.chd` can move into a folder of the same name. Windows can't create that folder
+    while the file is there, so the file is renamed first.
     """
     if is_sheet(job.input_path):
         return _place_disc(job, on_progress)
@@ -111,12 +86,9 @@ def _place_disc(
     job: ConversionJob,
     on_progress: Callable[[int], None] | None = None,
 ) -> tuple[bool, str]:
-    """A cue sheet or GDI goes with every track it lists, into the same folder
-    and under the same names, or the copy is a sheet pointing at nothing.
+    """Copy a cue or GDI together with the tracks it lists.
 
-    The tracks are listed before the sheet moves. When the sheet was folded
-    into a folder of its own name (moved, not copied), the tracks are moved
-    after it, so the game is not left half in and half out of its folder.
+    If the sheet was moved rather than copied, its tracks are moved too.
     """
     src = job.input_path
     problem = missing_track(src)
@@ -165,8 +137,7 @@ def _fold_into_own_name(
     dst: Path,
     on_progress: Callable[[int], None] | None = None,
 ) -> tuple[bool, str]:
-    """Turn the file `Game.chd` into `Game.chd/Game.chd` on a filesystem that forbids
-    creating a directory over an existing file of the same path."""
+    """Turn the file `Game.chd` into `Game.chd/Game.chd`."""
     aside = src.with_name(src.name + ".aynthor-placing")
     n = 0
     while aside.exists():
@@ -193,20 +164,11 @@ def _copy_with_progress(
     dst: Path,
     on_progress: Callable[[int], None] | None = None,
 ) -> None:
-    """Copy `src` to `dst`, reporting 0-100. Always copies; delete-source is
-    the runner's job, so a same-volume rename here would surprise callers.
+    """Copy `src` to `dst` and report 0-100.
 
-    Written to a temporary name beside the destination and renamed at the
-    end. A card that fills up halfway through a 20 GB ISO used to leave a
-    9 GB file at the output path, and the default conflict policy is Skip,
-    so the next run dropped that row and never mentioned the truncated ROM
-    again.
-
-    Permissions are carried across but the timestamp is not. `copystat` put
-    the source's mtime on the new file, and the runner proves an output
-    belongs to this run by its mtime before it will delete a source: with
-    the old timestamp copied over, delete-source silently never fired and
-    said the output "was already there".
+    The copy gets a temporary name until it is complete, so a full card doesn't leave half a
+    game behind that looks finished. It also gets a new modified time, which is how the
+    batch knows it wrote the file and may delete the source.
     """
     total = src.stat().st_size
     partial = dst.with_name(dst.name + ".aynthor-part")
@@ -249,22 +211,16 @@ def _rollback_fold(aside: Path, src: Path, folder: Path) -> None:
 
 
 def failure(result: subprocess.CompletedProcess[str]) -> tuple[bool, str]:
-    """Turn a non-zero exit into a message worth showing.
-
-    The tool's own words come first. Ours are guesses; its are facts.
-    """
+    """The tool's own error text, or its exit code if it printed nothing."""
     return False, (result.stderr or result.stdout or "Unknown error").strip()
 
 
 @contextmanager
 def size_progress(output: Path, expected_bytes: int, callback):
-    """Report progress by watching the output file grow.
+    """Report progress from the size of the output file.
 
-    Needed for tools that draw a progress bar only when attached to a terminal
-    -- rom-converto is the one that matters here -- so nothing usable ever
-    reaches us through the pipe. Comparing the output's size against the size
-    the header says it will be is an accurate stand-in. Capped at 99 so the
-    final 100 comes from the job actually finishing.
+    rom-converto only draws its progress bar in a terminal. This stops at 99, and the
+    finished job reports 100.
     """
     if not callback or expected_bytes <= 0:
         yield
@@ -293,26 +249,48 @@ def size_progress(output: Path, expected_bytes: int, callback):
         worker.join(timeout=1.0)
 
 
-class BaseConverter(ABC):
-    """One format's adapter around one or more external tools."""
+class ConvertError(Exception):
+    """The message can be shown as it is."""
+
+
+class BaseConverter:
+    """Runs an external tool for one format.
+
+    Most converters only name their tool and return its arguments. The others implement
+    `run` themselves.
+    """
 
     format: CompressionFormat
+    tool = ""         # file name without .exe. Empty if `run` looks for its own tools.
+    tool_name = ""    # shown when it's missing. The same as `tool` when it's empty.
     on_progress: Callable[[int], None] | None = None
 
-    @abstractmethod
     def convert(self, job: ConversionJob) -> tuple[bool, str]:
-        """Do the work. Returns (succeeded, message shown to the user)."""
-
-    def validate(self, job: ConversionJob) -> str | None:
-        """Cheap pre-flight check. Returns an error message, or None to proceed."""
+        """Return (ok, message for the user)."""
         if not job.input_path.is_file():
-            return f"File not found: {job.input_path}"
-        return None
+            return False, f"File not found: {job.input_path}"
+        tool = tool_path(self.tool) if self.tool else Path()
+        if self.tool and not tool.is_file():
+            return False, missing_tool(self.tool_name or self.tool, tool.parent)
+        return self.run(tool, job)
+
+    def run(self, tool: Path, job: ConversionJob) -> tuple[bool, str]:
+        try:
+            args = self.arguments(job)
+        except ConvertError as exc:
+            return False, str(exc)
+        return self.call(tool, args)
+
+    def arguments(self, job: ConversionJob) -> list[str]:
+        """Arguments for the tool. Raises ConvertError if the job can't be done."""
+        raise NotImplementedError
+
+    def call(self, tool: Path, args: list[str], done: str = "Converted.") -> tuple[bool, str]:
+        result = run_tool(tool, args, on_output=self.emit)
+        return (True, done) if result.returncode == 0 else failure(result)
 
     def emit(self, line: str) -> None:
-        """Feed a tool output line to the progress callback."""
-        if self.on_progress is None:
-            return
-        pct = parse_progress(line)
-        if pct is not None:
-            self.on_progress(pct)
+        """Report progress if this line of output has a percentage."""
+        percent = parse_progress(line)
+        if percent is not None and self.on_progress is not None:
+            self.on_progress(percent)

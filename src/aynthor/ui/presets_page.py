@@ -1,23 +1,9 @@
-"""The Platform presets page: what each system becomes, and with what settings.
-
-These choices used to be invisible. A PS2 file quietly became a zlib CHD
-with hunk 2048, a GameCube ISO became a level 5 zstd RVZ, and nothing on
-screen said so, let alone let anyone change it. That is fine until it is
-wrong for your setup, at which point there was no way to find out what the
-app had decided, never mind adjust it.
-
-So the table is here in full: every platform, what it converts to, and the
-exact flags. Pick a row and the format's own options panel appears below it,
-filled in with that platform's values. Rows that differ from the built-in
-defaults are marked, and any of them can be put back, because several of
-the defaults exist to work around one specific emulator and are easy to
-break by accident.
-
-The table itself: `core.presets`. Why each default is what it is:
-`core.presets`, where every default carries the reason it exists.
-"""
+"""The Platform presets page: what each console's games become."""
 
 from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -36,31 +22,38 @@ from PySide6.QtWidgets import (
 
 from aynthor.core.formats import FORMAT_CATALOG
 from aynthor.core.models import CompressionFormat
-from aynthor.core.presets import PresetTable
-from aynthor.ui.option_panels import PANEL_TYPES, BaseFormatPanel
+from aynthor.core.presets import Preset, PresetTable
+from aynthor.core.text import human_size
+from aynthor.ui.option_panels import PANEL_TYPES, FormatPanel
 
-# Keys whose raw value would mean nothing in a summary line.
-_LABELS = {
-    "chd_type": "", "codecs": "", "hunk_size": "hunk", "num_processors": "cpu",
-    "out_fmt": "", "codec": "", "level": "level", "block_size": "block",
-    "cso_format": "", "methods": "", "archive_type": "", "comp_mode": "",
-    "bs_exp": "block 2^", "threads": "threads", "multi": "parallel",
+_CHD_TYPES = {"auto": "CD or DVD", "createcd": "CD", "createdvd": "DVD",
+              "createhd": "hard disk", "createraw": "raw"}
+# How an option is written in the table. Options that aren't here are left out.
+_WORDS: dict[str, Callable[[Any], str]] = {
+    "chd_type": lambda value: _CHD_TYPES.get(value, value),
+    "out_fmt": lambda value: value.upper(),
+    "archive_type": lambda value: value.upper() if value == "zip" else value,
+    "cso_format": lambda value: value,
+    "codec": lambda value: value,
+    "codecs": ", ".join,
+    "methods": ", ".join,
+    "method": lambda value: value,
+    "level": lambda value: f"level {value}",
+    "hunk_size": lambda value: f"{human_size(value)} blocks",
+    "block_size": lambda value: f"{human_size(value)} blocks",
+    "threads": lambda value: f"{value} threads",
+    "num_processors": lambda value: f"{value} cores",
+    "no_compression": lambda _value: "not compressed",
+    "scrub": lambda _value: "without padding",
+    "to_cci": lambda _value: "as .cci",
+    "allow_encrypted": lambda _value: "encrypted too",
 }
-_HIDDEN = {"game_group", "content_type", "keys_path", "key_path", "mode",
-           "on_conflict", "delete_source"}
 
 
 def describe(options: dict) -> str:
-    """A one-line summary of a preset's flags, in the order they were written."""
-    parts: list[str] = []
-    for key, value in options.items():
-        if key in _HIDDEN or value in (None, "", 0, [], False):
-            continue
-        if isinstance(value, list):
-            value = ", ".join(str(v) for v in value)
-        label = _LABELS.get(key, key.replace("_", " "))
-        parts.append(f"{label} {value}".strip())
-    return "  ·  ".join(parts) if parts else "tool defaults"
+    """The preset's options in one line."""
+    parts = [words(options[key]) for key, words in _WORDS.items() if options.get(key)]
+    return ", ".join(parts) if parts else "The program's own settings"
 
 
 class PresetsPage(QWidget):
@@ -78,15 +71,13 @@ class PresetsPage(QWidget):
         layout.setSpacing(10)
 
         intro = QLabel(
-            "What a file becomes when it is added, worked out from its extension "
-            "and the folder it sits in. Pick a row to see and change that "
-            "platform's settings.")
+            "What the games of each console become. Pick a console to change its settings.")
         intro.setWordWrap(True)
         intro.setProperty("role", "second")
         layout.addWidget(intro)
 
         self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Platform", "Converts to", "Settings"])
+        self.table.setHorizontalHeaderLabels(["Console", "Becomes", "Settings"])
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -99,7 +90,7 @@ class PresetsPage(QWidget):
         header.setSectionResizeMode(self.COL_PLATFORM, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(self.COL_FORMAT, QHeaderView.ResizeMode.Interactive)
         header.setSectionResizeMode(self.COL_SETTINGS, QHeaderView.ResizeMode.Stretch)
-        self.table.setColumnWidth(self.COL_PLATFORM, 150)
+        self.table.setColumnWidth(self.COL_PLATFORM, 180)
         self.table.setColumnWidth(self.COL_FORMAT, 150)
         for column in range(self.table.columnCount()):
             self.table.horizontalHeaderItem(column).setTextAlignment(
@@ -114,7 +105,7 @@ class PresetsPage(QWidget):
         layout.addWidget(self.note)
 
         self.panels = QStackedWidget()
-        self._panels: dict[CompressionFormat, BaseFormatPanel] = {}
+        self._panels: dict[CompressionFormat, FormatPanel] = {}
         for fmt, panel_type in PANEL_TYPES.items():
             panel = panel_type(fmt)
             panel.changed.connect(lambda f=fmt: self._on_panel_changed(f))
@@ -124,10 +115,10 @@ class PresetsPage(QWidget):
 
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
-        self.reset_one = QPushButton("Reset this platform")
+        self.reset_one = QPushButton("Reset this console")
         self.reset_one.clicked.connect(self._reset_current)
         reset_all = QPushButton("Reset all")
-        reset_all.setToolTip("Put every platform back to the built-in defaults.")
+        reset_all.setToolTip("Use the original settings for every console again.")
         reset_all.clicked.connect(self._reset_all)
         buttons.addWidget(self.reset_one)
         buttons.addWidget(reset_all)
@@ -135,8 +126,6 @@ class PresetsPage(QWidget):
         layout.addLayout(buttons)
 
         self.reload()
-
-    # ------------------------------------------------------------------ table
 
     def reload(self) -> None:
         self._loading = True
@@ -178,18 +167,15 @@ class PresetsPage(QWidget):
             lambda _i, p=platform, c=combo: self._on_format_changed(p, c))
         return combo
 
-    def _platform_at(self, row: int) -> str | None:
+    def _preset_at(self, row: int) -> Preset | None:
         item = self.table.item(row, self.COL_PLATFORM)
-        return item.data(Qt.ItemDataRole.UserRole) if item else None
+        return self.presets.get(item.data(Qt.ItemDataRole.UserRole)) if item else None
 
-    def _current_platform(self) -> str | None:
-        return self._platform_at(self.table.currentRow())
-
-    # ----------------------------------------------------------------- panels
+    def _current(self) -> Preset | None:
+        return self._preset_at(self.table.currentRow())
 
     def _show_panel(self, row: int) -> None:
-        platform = self._platform_at(row)
-        preset = self.presets.get(platform) if platform else None
+        preset = self._preset_at(row)
         if preset is None:
             self.panels.setVisible(False)
             self.reset_one.setEnabled(False)
@@ -203,57 +189,45 @@ class PresetsPage(QWidget):
 
         self.panels.setCurrentWidget(panel)
         self.panels.setVisible(True)
-        self.reset_one.setEnabled(self.presets.is_modified(platform))
+        self.reset_one.setEnabled(self.presets.is_modified(preset.platform))
         self.reset_one.setText(f"Reset {preset.label}")
 
-        # Only the platform's own note. The format's general hint is already
-        # inside the panel below, and printing both said the same thing twice.
         self.note.setText(preset.note)
         self.note.setVisible(bool(preset.note))
 
     def _on_panel_changed(self, fmt: CompressionFormat) -> None:
         if self._loading:
             return
-        platform = self._current_platform()
-        if platform is None or self.presets.get(platform).format != fmt:
+        preset = self._current()
+        if preset is None or preset.format != fmt:
             return
-        self.presets.set_options(platform, self._panels[fmt].options())
+        self.presets.set_options(preset.platform, self._panels[fmt].options())
         self._refresh_row(self.table.currentRow())
         self.changed.emit()
 
     def _on_format_changed(self, platform: str, combo: QComboBox) -> None:
         if self._loading:
             return
-        try:
-            fmt = CompressionFormat(combo.currentData())
-        except ValueError:
-            return
-        if self.presets.get(platform).format == fmt:
-            return
-        # set_format drops the old flags, which belonged to a different tool.
-        self.presets.set_format(platform, fmt)
+        self.presets.set_format(platform, CompressionFormat(combo.currentData()))
         self._refresh_row(self.table.currentRow())
         self._show_panel(self.table.currentRow())
         self.changed.emit()
 
     def _refresh_row(self, row: int) -> None:
-        platform = self._platform_at(row)
-        preset = self.presets.get(platform) if platform else None
+        preset = self._preset_at(row)
         if preset is None:
             return
-        modified = self.presets.is_modified(platform)
+        modified = self.presets.is_modified(preset.platform)
         self.table.item(row, self.COL_PLATFORM).setText(
             f"{preset.label}   *" if modified else preset.label)
         self.table.item(row, self.COL_SETTINGS).setText(describe(preset.options))
         self.reset_one.setEnabled(modified)
 
-    # ----------------------------------------------------------------- resets
-
     def _reset_current(self) -> None:
-        platform = self._current_platform()
-        if platform is None:
+        preset = self._current()
+        if preset is None:
             return
-        self.presets.reset(platform)
+        self.presets.reset(preset.platform)
         self.reload()
         self.changed.emit()
 

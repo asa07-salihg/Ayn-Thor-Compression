@@ -1,8 +1,4 @@
-"""Every link to this project comes from one place.
-
-Correcting the repository address should be a single edit. This fails if a
-module, a document or a workflow grows its own copy of the URL.
-"""
+"""Links and names that have to match in several files."""
 
 from __future__ import annotations
 
@@ -34,9 +30,7 @@ def test_the_urls_are_built_from_the_repository_name():
 
 
 def test_the_support_address_matches_the_sponsor_button():
-    """Two places show it: the About box reads it from here, GitHub reads
-    FUNDING.yml. A rename that changed one and not the other would send people
-    to a dead page from whichever half was missed."""
+    """The About window and GitHub's Sponsor button."""
     funding = (ROOT / ".github" / "FUNDING.yml").read_text(encoding="utf-8")
     handle = SUPPORT_URL.rstrip("/").rsplit("/", 1)[-1]
     assert f"buy_me_a_coffee: {handle}" in funding
@@ -44,7 +38,7 @@ def test_the_support_address_matches_the_sponsor_button():
 
 
 def test_no_module_hardcodes_the_project_url():
-    """Except `aynthor/__init__.py`, which is where it is defined."""
+    """Only `aynthor/__init__.py` has it."""
     offenders = []
     for path in SOURCE.rglob("*.py"):
         if path.name == "__init__.py" and path.parent == SOURCE:
@@ -56,8 +50,7 @@ def test_no_module_hardcodes_the_project_url():
 
 
 def test_the_release_asset_name_is_what_the_workflow_publishes():
-    """The updater looks for this exact filename, and so would any external
-    release tracker, so the two must not drift apart."""
+    """The updater looks for this file name."""
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert RELEASE_ASSET in workflow
 
@@ -72,14 +65,11 @@ def test_documents_point_at_the_same_repository(document):
         assert owner_repo.removesuffix(".git") == PROJECT_REPO, url
 
 
-# ----------------------------------------------------- the Qt-free boundary
-
 QT_FREE_SUITE = "tests/test_ui_smoke.py"
 
 
 def test_core_imports_neither_qt_nor_the_interface():
-    """The rule the whole test suite rests on. `core` is the engine, and CI
-    runs it on Linux with PySide6 not installed at all."""
+    """CI runs these tests without PySide6."""
     offenders = []
     for path in (SOURCE / "core").rglob("*.py"):
         text = path.read_text(encoding="utf-8")
@@ -89,14 +79,6 @@ def test_core_imports_neither_qt_nor_the_interface():
 
 
 def test_only_the_smoke_suite_imports_qt():
-    """CI runs every other test file without PySide6, so one import of it
-    anywhere else fails the build rather than the test that added it.
-
-    This exists because a test of output path rules was written against the
-    module the function happened to live in, which was a widget file. The fix
-    was to move the function into `core`, where it belonged; this makes the
-    next one of those fail here instead of on a release branch.
-    """
     import ast
 
     offenders = []

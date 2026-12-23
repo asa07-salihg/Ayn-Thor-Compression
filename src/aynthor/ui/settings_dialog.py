@@ -1,18 +1,4 @@
-"""Settings: general options, and one page per format.
-
-The main window has no settings on it. Options are consulted when a default
-is wrong and ignored the rest of the time, so keeping nine panels
-permanently on screen cost a third of the width to show something nobody
-was reading. They live here instead, reachable from the header and from a
-row's own context menu, which opens straight at that row's format.
-
-Closing with Save applies a format's page to the rows already queued, but
-only for pages that were actually touched. Applying all nine would wipe the
-per-platform values auto-detection had worked out, which is how a PS2 row
-would silently lose its NetherSX2-compatible codec.
-
-The panels themselves: `ui.option_panels`.
-"""
+"""The settings window: General, Platform presets and a page for each format."""
 
 from __future__ import annotations
 
@@ -67,11 +53,11 @@ class SettingsDialog(QDialog):
 
         self.categories = QListWidget()
         self.categories.setFixedWidth(190)
+        self.categories.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body_layout.addWidget(self.categories)
 
         self.pages = QStackedWidget()
-        # Stacked pages must not force the dialog taller than the screen;
-        # each tall page scrolls inside itself instead.
+        # Let the pages scroll, so the window still fits on a small screen.
         self.pages.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         card = QFrame()
@@ -128,7 +114,6 @@ class SettingsDialog(QDialog):
         self._fit_to_screen()
 
     def _fit_to_screen(self) -> None:
-        """Keep the dialog inside the available desktop area."""
         screen = self.screen() or QGuiApplication.primaryScreen()
         if screen is None:
             self.resize(880, 620)
@@ -150,26 +135,17 @@ class SettingsDialog(QDialog):
         self.presets_touched = True
 
     def _on_category(self, row: int) -> None:
-        """The Advanced heading is a row with no page behind it, so a row number
-        is not a page number."""
+        """The Advanced heading is a row without a page."""
         item = self.categories.item(row)
         page = item.data(_ROLE_PAGE) if item is not None else None
         if isinstance(page, int):
             self.pages.setCurrentIndex(page)
-
-    def show_page(self, title: str) -> None:
-        for row in range(self.categories.count()):
-            if self.categories.item(row).text() == title:
-                self.categories.setCurrentRow(row)
-                return
 
     def _add_page(
         self,
         title: str,
         fmt: CompressionFormat | None,
         panel: QWidget,
-        *,
-        scroll: bool = True,
     ) -> None:
         item = QListWidgetItem(title)
         if fmt is not None:
@@ -198,21 +174,17 @@ class SettingsDialog(QDialog):
             subtitle.setProperty("role", "second")
             layout.addWidget(subtitle)
 
-        if scroll:
-            holder = QWidget()
-            holder_layout = QVBoxLayout(holder)
-            holder_layout.setContentsMargins(0, 0, 0, 0)
-            holder_layout.setSpacing(10)
-            holder_layout.addWidget(panel)
-            holder_layout.addStretch()
-            area = QScrollArea()
-            area.setWidgetResizable(True)
-            area.setFrameShape(QFrame.Shape.NoFrame)
-            area.setMinimumHeight(0)
-            area.setWidget(holder)
-            layout.addWidget(area, stretch=1)
-        else:
-            layout.addWidget(panel, stretch=1)
+        holder = QWidget()
+        holder_layout = QVBoxLayout(holder)
+        holder_layout.setContentsMargins(0, 0, 0, 0)
+        holder_layout.addWidget(panel)
+        holder_layout.addStretch()
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setMinimumHeight(0)
+        area.setWidget(holder)
+        layout.addWidget(area, stretch=1)
 
         self.pages.addWidget(page)
 
@@ -223,10 +195,11 @@ class SettingsDialog(QDialog):
                 return
 
     def result_settings(self) -> FormatSettings:
-        """The settings as edited. Call after `exec()` returned Accepted."""
+        """The edited settings, once the window was accepted."""
         self.general.apply_to(self.settings)
         self.settings.options = self.formats.all_options()
-        self.settings.keys_path = self.formats.keys_path() or self.settings.keys_path
+        keys = self.settings.options[CompressionFormat.NSZ]["keys_path"]
+        self.settings.keys_path = keys or self.settings.keys_path
         return self.settings
 
     def changed_formats(self) -> set[CompressionFormat]:

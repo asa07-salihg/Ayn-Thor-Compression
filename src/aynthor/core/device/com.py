@@ -1,19 +1,11 @@
-"""The small part of COM that Windows Portable Devices needs, over ctypes.
+"""The part of COM that Windows Portable Devices needs, with ctypes.
 
-A phone or a handheld plugged in over USB shows up in Explorer under This PC
-with no drive letter, because Windows talks to it over MTP. Nothing that works
-on paths can reach it. Windows Portable Devices (WPD) is the API Explorer uses
-for those, and it is COM.
+A handheld on USB has no drive letter, so normal file functions can't reach it. Explorer
+uses Windows Portable Devices for that, and that API is COM.
 
-This does not use comtypes. comtypes builds its wrappers from a type library at
-run time and writes them to disk, which a one-file exe has nowhere to put, and
-its generated signatures get the WPD out-arrays wrong. Calling through the
-function table by position is a few lines and has no such surprises.
-
-The method lists below are in table order. They were copied from Microsoft's
-own metadata (win32metadata, as generated into the `windows` crate), and
-tests/test_device_com.py holds the same lists so a slip shows up as a failure
-rather than as a call into the wrong function.
+comtypes isn't used because it writes generated wrappers to disk and gets some of these
+signatures wrong. The method lists are in vtable order, from Microsoft's win32metadata. The
+tests have their own copy of them, since a wrong position would call the wrong function.
 """
 
 from __future__ import annotations
@@ -28,23 +20,21 @@ from typing import Any, Protocol
 
 IS_WINDOWS = sys.platform == "win32"
 
-# x64 has one calling convention, so this matters only to 32-bit Windows,
-# where COM is stdcall. Elsewhere it lets the tests stand up fake objects.
+# Only differs on 32-bit Windows. On Linux it lets the tests use fake objects.
 FUNCTYPE = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE) if IS_WINDOWS else ctypes.CFUNCTYPE
 HRESULT = c_int32
 
 S_OK = 0
 S_FALSE = 1
-E_NOTIMPL = -2147467263            # 0x80004001
 E_FAIL = -2147467259               # 0x80004005
-E_INVALIDARG = -2147024809         # 0x80070057
 RPC_E_CHANGED_MODE = -2147417850   # 0x80010106
 CLSCTX_INPROC_SERVER = 0x1
 COINIT_MULTITHREADED = 0x0
+COINIT_APARTMENTTHREADED = 0x2
 
 
 class ComError(OSError):
-    """A COM call returned a failure HRESULT."""
+    """A COM call failed."""
 
     def __init__(self, hresult: int, where: str) -> None:
         self.hresult = hresult & 0xFFFFFFFF
@@ -87,8 +77,7 @@ class PROPERTYKEY(ctypes.Structure):
 
 
 class PROPVARIANT(ctypes.Structure):
-    """Only the string case. The union is sixteen bytes on x64 and the type tag
-    plus three reserved words take eight, so the whole thing is twenty-four."""
+    """Only what a string needs. The full union is 16 bytes on x64."""
 
     _fields_ = [
         ("vt", c_uint16),
@@ -105,8 +94,7 @@ VT_LPWSTR = 31
 
 @dataclass(frozen=True)
 class Interface:
-    """A COM interface: its IID and its methods in function-table order,
-    after the three it inherits from IUnknown."""
+    """A COM interface. `methods` starts after the three from IUnknown."""
 
     name: str
     iid: str
@@ -132,8 +120,7 @@ IStream = Interface(
 
 
 class Runtime(Protocol):
-    """Where objects come from and where their memory goes back to. The real
-    one is ole32; the tests hand in their own."""
+    """Creates objects and frees memory. The tests pass a fake one."""
 
     def create(self, clsid: str, iid: str) -> int: ...
     def free(self, address: int) -> None: ...
@@ -152,8 +139,7 @@ def _prototype(argtypes: Sequence[Any]) -> Any:
 
 
 class Com:
-    """One owned reference to a COM interface. Released once, on `release` or
-    when the `with` block ends."""
+    """One reference to a COM object, released at the end of the `with` block."""
 
     def __init__(self, address: int, interface: Interface, runtime: Runtime) -> None:
         if not address:
@@ -169,8 +155,7 @@ class Com:
         self.release()
 
     def call(self, method: str, argtypes: Sequence[Any], *args: Any) -> int:
-        """Call by name, raise on a failure HRESULT, return the HRESULT (so a
-        caller can tell S_OK from S_FALSE)."""
+        """Call a method by name. Raises ComError if it fails."""
         hr = self.raw(method, argtypes, *args)
         if hr < 0:
             raise ComError(hr, f"{self.interface.name}.{method}")
@@ -185,13 +170,13 @@ class Com:
 
     def get(self, method: str, interface: Interface, argtypes: Sequence[Any] = (),
             *args: Any) -> Com:
-        """Call a method whose last argument receives an interface pointer."""
+        """Call a method that returns an interface in its last argument."""
         out = c_void_p()
         self.call(method, (*argtypes, c_void_p), *args, byref(out))
         return Com(out.value or 0, interface, self.runtime)
 
     def cast(self, interface: Interface) -> Com:
-        """QueryInterface. The result is a separate reference."""
+        """QueryInterface. The result has to be released too."""
         out = c_void_p()
         iid = GUID.of(interface.iid)
         self.call("QueryInterface", (c_void_p, c_void_p), byref(iid), byref(out))
@@ -204,7 +189,7 @@ class Com:
             FUNCTYPE(c_uint32, c_void_p)(table[2])(address)
 
     def take_string(self, address: int | None) -> str:
-        """Read a string the callee allocated with CoTaskMemAlloc, then free it."""
+        """Read a string that COM allocated, and free it."""
         if not address:
             return ""
         try:
@@ -218,12 +203,12 @@ def create(runtime: Runtime, clsid: str, interface: Interface) -> Com:
 
 
 class Ole32:
-    """The real runtime. Windows only; constructing it elsewhere raises."""
+    """COM on Windows. Raises OSError anywhere else."""
 
     def __init__(self) -> None:
         if not IS_WINDOWS:
-            raise OSError("Portable devices are a Windows feature.")
-        ole32 = ctypes.WinDLL("ole32")  # type: ignore[attr-defined]
+            raise OSError("This needs Windows.")
+        ole32 = ctypes.WinDLL("ole32")  # type: ignore[attr-defined,unused-ignore]
         self._create_instance = ole32.CoCreateInstance
         self._create_instance.argtypes = [c_void_p, c_void_p, c_uint32, c_void_p, c_void_p]
         self._create_instance.restype = HRESULT
@@ -238,11 +223,9 @@ class Ole32:
         self._uninitialize.restype = None
         self._initialized = False
 
-    def initialize(self) -> None:
-        """Join the thread to the multithreaded apartment. A thread already in
-        one (Qt puts its main thread in a single-threaded one) can still make
-        these calls, so "changed mode" is not a failure."""
-        hr = self._initialize(None, COINIT_MULTITHREADED)
+    def initialize(self, model: int = COINIT_MULTITHREADED) -> None:
+        """Start COM on this thread. It's fine if Qt already did."""
+        hr = self._initialize(None, model)
         if hr in (S_OK, S_FALSE):
             self._initialized = True
         elif hr != RPC_E_CHANGED_MODE:

@@ -1,10 +1,7 @@
-"""Local tool pins written when Check for updates installs a newer build.
+"""Checksums of tools that were updated from the Tools window.
 
-The release ships checksums in `manifest.py`. When the user installs a newer
-upstream tool from the Tools window, that build is not in the manifest, so
-its hash is stored next to the binaries in `pins.json`. The next open uses
-those hashes instead of the older ones in the manifest, which is what stops
-the row flipping back to Needs update.
+They are saved in `tools/pins.json`, because this release's manifest only knows its own
+versions.
 """
 
 from __future__ import annotations
@@ -61,7 +58,7 @@ def effective_version(spec: ToolSpec) -> str:
 
 
 def effective_file_hashes(spec: ToolSpec) -> dict[str, str | None]:
-    """name -> sha256. A local pin wins over the release manifest."""
+    """File name -> SHA-256, with `pins.json` first."""
     pin = load_pins().get(spec.key)
     if pin and isinstance(pin.get("files"), dict) and pin["files"]:
         return {name: (str(digest) if digest else None) for name, digest in pin["files"].items()}

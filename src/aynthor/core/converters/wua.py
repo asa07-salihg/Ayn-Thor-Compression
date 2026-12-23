@@ -1,76 +1,41 @@
-"""WUA, via rom-converto. Wii U titles for Cemu.
+"""WUA for Cemu, with rom-converto. It can't be converted back.
 
-A Wii U title is normally a folder tree, or a disc image plus separate
-update and DLC folders. WUA packs the lot into one archive that Cemu mounts
-as a single title, which is the difference between a browsable game list
-and a pile of directories. There is no reverse direction: Cemu reads WUA
-and nothing converts back, so Open is refused rather than silently doing
-something else.
-
-https://github.com/DevYukine/rom-converto  (`wup compress`)
-A .wud/.wux disc image is encrypted with a per-disc key that is not part of
-the image.
+https://github.com/DevYukine/rom-converto
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from aynthor.core.converters.base import BaseConverter, failure, is_decompress, missing_tool
+from aynthor.core.converters.base import BaseConverter, ConvertError, is_decompress
 from aynthor.core.models import CompressionFormat, ConversionJob
-from aynthor.core.system import run_tool, tool_path
-
-# Raw disc images. NUS and loadiine folder dumps carry their own keys.
-_NEEDS_DISC_KEY = {".wud", ".wux"}
 
 
 class WuaConverter(BaseConverter):
     format = CompressionFormat.WUA
+    tool = "rom-converto"
 
-    def convert(self, job: ConversionJob) -> tuple[bool, str]:
-        error = self.validate(job)
-        if error:
-            return False, error
-
+    def arguments(self, job: ConversionJob) -> list[str]:
         if is_decompress(job):
-            return False, "WUA cannot be unpacked: Cemu reads it directly and no tool reverses it."
-
-        converto = tool_path("rom-converto")
-        if not converto.is_file():
-            return False, missing_tool("rom-converto", converto.parent)
-
-        opts = job.options
+            raise ConvertError("A WUA can't be converted back.")
         args = ["wup", "compress", "-o", str(job.output_path)]
-
-        if (level := opts.get("level")) is not None and level:
+        if level := job.options.get("level"):
             args += ["-l", str(level)]
-
-        if job.input_path.suffix.lower() in _NEEDS_DISC_KEY:
-            key_error = self._resolve_key(job, args)
-            if key_error:
-                return False, key_error
-
-        args.append(str(job.input_path))
-        result = run_tool(converto, args, on_output=self.emit)
-        return (True, "WUA created.") if result.returncode == 0 else failure(result)
+        # Folder dumps have their key inside.
+        if job.input_path.suffix.lower() in (".wud", ".wux"):
+            args += self._disc_key(job)
+        return [*args, str(job.input_path)]
 
     @staticmethod
-    def _resolve_key(job: ConversionJob, args: list[str]) -> str | None:
-        """Append --key, or explain what is missing. None means all is well."""
-        chosen = job.options.get("key_path")
-        if chosen:
-            key_file = Path(chosen)
-            if not key_file.is_file():
-                return f"Disc key not found: {chosen}"
-            args += ["--key", str(key_file)]
-            return None
-
-        # rom-converto finds a sibling key on its own; we only check so the
-        # error arrives before the run rather than several minutes into it.
+    def _disc_key(job: ConversionJob) -> list[str]:
+        if chosen := job.options.get("key_path"):
+            if not Path(chosen).is_file():
+                raise ConvertError(f"Disc key not found: {chosen}")
+            return ["--key", str(chosen)]
+        # rom-converto finds a key next to the disc itself.
         disc = job.input_path
-        if disc.with_suffix(".key").is_file() or (disc.parent / "game.key").is_file():
-            return None
-        return (
-            "This disc image needs its key. Put <name>.key or game.key next to it, "
-            "or select one in the options panel."
-        )
+        if not disc.with_suffix(".key").is_file() and not (disc.parent / "game.key").is_file():
+            raise ConvertError(
+                f"This disc image needs its key. Put {disc.stem}.key or game.key next to it, or "
+                "choose one under Settings > WUA.")
+        return []

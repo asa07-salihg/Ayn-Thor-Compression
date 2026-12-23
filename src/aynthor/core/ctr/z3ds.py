@@ -1,33 +1,18 @@
-"""Read a Z3DS container back into the ROM it was made from.
+"""Turn a Z3DS file (.zcci, .zcia and so on) back into the original ROM.
 
-    z3ds_compressor only compresses; nothing in the reference toolchain goes
-    the other way. rom-converto does, but it is an optional download, and a
-    user should never be unable to open a file this app created. So the
-    container is decoded here in pure Python, using only `zstandard`, which is
-    already a dependency.
+Layout, version 1, little-endian:
 
-    The format is a plain header followed by a zstd *seekable* stream: ordinary
-    zstd frames, then a skippable frame holding the seek table. Decoding the
-    frames back to back reproduces the original file byte for byte, so the seek
-    table can be ignored for a full extraction.
+    0x00   4  magic "Z3DS"
+    0x04   4  magic of the original ROM
+    0x08   1  version
+    0x0A   2  header size (0x20)
+    0x0C   4  metadata size, padded to 16 bytes
+    0x10   8  compressed size
+    0x18   8  original size
+    0x20      metadata, then zstd frames and an optional seek table
 
-Container layout (Azahar's format, version 1):
-
-    offset  size  field
-    0x00     4    magic "Z3DS"
-    0x04     4    magic of the original ROM (NCSD / NCCH / 3DSX)
-    0x08     1    version (1)
-    0x09     1    reserved
-    0x0A     2    header size (0x20), little-endian
-    0x0C     4    metadata size, padded to 16 bytes, little-endian
-    0x10     8    compressed payload size, little-endian
-    0x18     8    uncompressed (original) size, little-endian
-    0x20     ..   metadata block
-    ..       ..   zstd seekable stream
-
-zstd seekable format specification:
 https://github.com/facebook/zstd/blob/dev/contrib/seekable_format/zstd_seekable_compression_format.md
-Azahar's compressor: https://github.com/energeticokay/z3ds_compress
+https://github.com/energeticokay/z3ds_compress
 """
 
 from __future__ import annotations
@@ -42,7 +27,6 @@ MAGIC = b"Z3DS"
 HEADER_SIZE = 0x20
 SUPPORTED_VERSIONS = (1,)
 
-_ZSTD_FRAME_MAGIC = 0xFD2FB528
 _SKIPPABLE_MAGIC = 0x184D2A50
 _SKIPPABLE_MASK = 0xFFFFFFF0
 _SEEKABLE_MAGIC = 0x8F92EAB1
@@ -52,13 +36,11 @@ _TOO_LARGE = (
     "stopped and the partial output removed."
 )
 
-# Only used when a container declares no size at all. A 3DS cart tops out at
-# 4 GB, so anything past this is not a ROM whatever the header claims.
+# Limit for a file that doesn't state its size. The largest 3DS cart is 4 GB.
 _MAX_DECOMPRESSED = 8 * 1024**3
 
 _READ_CHUNK = 4 * 1024 * 1024
 
-# Container extension -> extension of the ROM inside it.
 CONTAINER_EXTENSIONS: dict[str, str] = {
     ".zcci": ".cci",
     ".zcia": ".cia",
@@ -66,7 +48,7 @@ CONTAINER_EXTENSIONS: dict[str, str] = {
     ".z3dsx": ".3dsx",
 }
 
-# Header "underlying magic" -> extension, used for the generic .z3ds container.
+# Magic of the ROM inside a plain .z3ds -> its extension.
 _MAGIC_EXTENSIONS: dict[bytes, str] = {
     b"NCSD": ".cci",
     b"NCCH": ".cxi",
@@ -95,7 +77,7 @@ class Z3dsHeader:
 
 
 def read_header(path: Path) -> Z3dsHeader:
-    """Parse the Z3DS header, or raise Z3dsError if this is not a Z3DS file."""
+    """Read the header, or raise Z3dsError."""
     try:
         with path.open("rb") as handle:
             raw = handle.read(HEADER_SIZE)
@@ -124,7 +106,7 @@ def is_z3ds_file(path: Path) -> bool:
 
 
 def original_extension(path: Path, header: Z3dsHeader | None = None) -> str:
-    """Extension the decompressed ROM should get."""
+    """Extension for the ROM inside."""
     ext = CONTAINER_EXTENSIONS.get(path.suffix.lower())
     if ext:
         return ext
@@ -132,14 +114,14 @@ def original_extension(path: Path, header: Z3dsHeader | None = None) -> str:
         magic = header.underlying_magic
         if magic in _MAGIC_EXTENSIONS:
             return _MAGIC_EXTENSIONS[magic]
-        # CIAs have no ASCII magic; the compressor stores their raw first bytes.
+        # A CIA has no magic, only its first bytes.
         if magic[:1] == b"\x20":
             return ".cia"
     return ".cci"
 
 
 def _read_seek_table(handle, payload_offset: int, file_size: int) -> list[tuple[int, int]] | None:
-    """Frame sizes from the seekable seek table, or None when it is absent."""
+    """Frame sizes from the seek table, or None without one."""
     if file_size - payload_offset < _SEEK_FOOTER_SIZE + 8:
         return None
     handle.seek(file_size - _SEEK_FOOTER_SIZE)
@@ -177,7 +159,7 @@ def decompress(
     *,
     verify_size: bool = True,
 ) -> Path:
-    """Restore the ROM inside a Z3DS container. Returns the written path."""
+    """Write the ROM inside `source` to `output`."""
     try:
         import zstandard
     except ImportError as exc:  # pragma: no cover - dependency is pinned
@@ -215,20 +197,15 @@ def decompress(
             entries = _read_seek_table(src, header.payload_offset, file_size)
             src.seek(header.payload_offset)
 
-            # The header says how large the original was, and nothing may
-            # exceed it. Both loops used to write until the input ran out: a
-            # few hundred KB of crafted zstd expands to hundreds of gigabytes,
-            # and the size was only compared afterwards, by which time the
-            # disk was full. `total` is the contract the container itself
-            # states, so it is also the limit.
+            # Stop at the size in the header. A small broken file could otherwise fill the
+            # disk.
             limit = total or _MAX_DECOMPRESSED
 
             if entries:
                 available = file_size - header.payload_offset
                 for compressed_size, decompressed_size in entries:
                     if compressed_size > available:
-                        # A four byte field can claim four gigabytes, and
-                        # `read` allocates before anything checks the result.
+                        # Check before reading. The size field can claim up to 4 GB.
                         raise Z3dsError(
                             "Seek table claims a frame larger than the file.")
                     frame = src.read(compressed_size)
@@ -242,7 +219,7 @@ def decompress(
                     dst.write(block)
                     report()
             else:
-                # No usable seek table: stream every frame instead.
+                # Without a seek table, read all frames as one stream.
                 reader = dctx.stream_reader(src, read_across_frames=True)
                 while True:
                     block = reader.read(_READ_CHUNK)
@@ -275,8 +252,6 @@ def decompress(
 
 
 def _cleanup(path: Path) -> None:
-    """Remove a partial output. A half-written ROM that looks finished is
-    worse than no ROM at all, and a failure to remove it must not mask the
-    original error."""
+    """Delete a partial output without hiding the first error."""
     with contextlib.suppress(OSError):
         path.unlink(missing_ok=True)

@@ -1,15 +1,9 @@
-"""Windows Portable Devices: find a handheld on USB and copy files onto it.
+"""Copy files to a handheld over USB with Windows Portable Devices.
 
-This is what Explorer does when you drag a file onto "AYN Thor" under This
-PC. The handheld speaks MTP, Windows wraps that in WPD, and WPD is COM, so the
-calls below go through `core.device.com`.
-
-A file is written in one stream that the device only keeps once it is
-committed. A transfer that fails or is stopped part way leaves nothing behind
-on the device, which is the property the delivery step relies on.
+This is what Explorer uses for a device under This PC. The device only keeps a file once it
+has been committed, so a failed copy leaves nothing behind.
 
 https://learn.microsoft.com/windows/win32/wpd_sdk/
-Interface and property ids: win32metadata, Windows.Win32.Devices.PortableDevices
 """
 
 from __future__ import annotations
@@ -43,8 +37,6 @@ from aynthor.core.device.fs import (
     SendCancelled,
     key,
 )
-
-# --------------------------------------------------------------- interfaces
 
 IPortableDeviceManager = Interface(
     "IPortableDeviceManager", "{A1567595-4C2F-4574-A6FA-ECEF917B9A40}",
@@ -98,13 +90,12 @@ INTERFACES = (
 )
 
 CLSID_PortableDeviceManager = "{0AF10CEC-2ECD-4B92-9581-34F6AE0637F3}"
-# The free-threaded variant: the runner opens the device on its own thread.
+# Free-threaded, because the runner uses it from its own thread.
 CLSID_PortableDeviceFTM = "{F7C0039A-4762-488A-B4B3-760EF9A1BA9B}"
 CLSID_PortableDeviceValues = "{0C15D503-D017-47CE-9016-7B3F978721CC}"
 CLSID_PortableDeviceKeyCollection = "{DE2D022D-2480-43BE-97F0-D1FA2CF98F4F}"
 CLSID_PortableDevicePropVariantCollection = "{08A99E2F-6D6D-4B80-AF5A-BAF2BCBE4CB9}"
 
-# ------------------------------------------------------------- property keys
 
 _OBJECT = "{EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C}"
 _STORAGE = "{01A3057A-74D6-4E80-BEA7-DC4C212CE50A}"
@@ -140,8 +131,7 @@ SECURITY_IMPERSONATION = 2 << 16
 STGC_DEFAULT = 0
 
 E_ACCESSDENIED = 0x80070005
-# A transfer is handed over in pieces at least this large. Devices report a
-# preferred size, usually 256 KB, and a bigger piece costs nothing.
+# Devices ask for 256 KB or so at a time. Larger blocks work as well.
 _MIN_CHUNK = 1024 * 1024
 
 CLIENT_NAME = "Ayn Thor Compression"
@@ -159,9 +149,6 @@ class StorageInfo:
 class DeviceInfo:
     device_id: str
     name: str
-
-
-# ------------------------------------------------------------------ helpers
 
 
 def _values(runtime: Runtime) -> Com:
@@ -206,19 +193,21 @@ def _get_guid(values: Com, prop: PROPERTYKEY) -> GUID | None:
     return out
 
 
-def _explain(error: ComError, device: str) -> DeviceError:
-    if error.hresult == E_ACCESSDENIED:
-        return DeviceError(
-            f"Windows can't open {device}. Unlock it and choose File transfer "
-            "in the USB notification on the device.")
-    return DeviceError(f"{device} stopped responding ({error}).")
-
-
-# ----------------------------------------------------------------- discovery
+@contextmanager
+def _explained(device: str) -> Iterator[None]:
+    """Turn a COM error into a message for the user."""
+    try:
+        yield
+    except ComError as exc:
+        if exc.hresult == E_ACCESSDENIED:
+            raise DeviceError(
+                f"Windows can't open {device}. Unlock it and choose File transfer "
+                "in the USB notification on the device.") from exc
+        raise DeviceError(f"{device} stopped responding ({exc}).") from exc
 
 
 def list_devices(runtime: Runtime) -> list[DeviceInfo]:
-    """Every portable device Windows can see right now, by name."""
+    """Connected devices, sorted by name."""
     found: list[DeviceInfo] = []
     with create(runtime, CLSID_PortableDeviceManager, IPortableDeviceManager) as manager:
         manager.call("RefreshDeviceList", ())
@@ -231,7 +220,7 @@ def list_devices(runtime: Runtime) -> list[DeviceInfo]:
         device_ids = [manager.take_string(ids[i]) for i in range(count.value)]
         for device_id in device_ids:
             found.append(DeviceInfo(device_id, _friendly_name(manager, device_id)))
-    return found
+    return sorted(found, key=lambda device: device.name.casefold())
 
 
 def _friendly_name(manager: Com, device_id: str) -> str:
@@ -247,7 +236,7 @@ def _friendly_name(manager: Com, device_id: str) -> str:
 
 
 class WpdDevice:
-    """One device, opened. Use as a context manager so it is always closed."""
+    """An open device. Use it with `with`."""
 
     def __init__(self, runtime: Runtime, info: DeviceInfo) -> None:
         self.runtime = runtime
@@ -264,28 +253,22 @@ class WpdDevice:
         self.close()
 
     def open(self) -> None:
-        client = _values(self.runtime)
-        try:
+        with _values(self.runtime) as client:
             _set_string(client, WPD_CLIENT_NAME, CLIENT_NAME)
             _set_u32(client, WPD_CLIENT_MAJOR_VERSION, 1)
             _set_u32(client, WPD_CLIENT_MINOR_VERSION, 0)
             _set_u32(client, WPD_CLIENT_REVISION, 0)
             _set_u32(client, WPD_CLIENT_SECURITY_QUALITY_OF_SERVICE, SECURITY_IMPERSONATION)
-            device = create(self.runtime, CLSID_PortableDeviceFTM, IPortableDevice)
+            self._device = create(self.runtime, CLSID_PortableDeviceFTM, IPortableDevice)
             try:
-                device.call("Open", (c_wchar_p, c_void_p), self.info.device_id, client.address)
-            except ComError as exc:
-                device.release()
-                raise _explain(exc, self.info.name) from exc
-        finally:
-            client.release()
-        self._device = device
-        try:
-            self._content = device.get("Content", IPortableDeviceContent)
-            self._properties = self._content.get("Properties", IPortableDeviceProperties)
-        except ComError as exc:
-            self.close()
-            raise _explain(exc, self.info.name) from exc
+                with _explained(self.info.name):
+                    self._device.call(
+                        "Open", (c_wchar_p, c_void_p), self.info.device_id, client.address)
+                    self._content = self._device.get("Content", IPortableDeviceContent)
+                    self._properties = self._content.get("Properties", IPortableDeviceProperties)
+            except DeviceError:
+                self.close()
+                raise
 
     def close(self) -> None:
         for com in (self._properties, self._content):
@@ -304,29 +287,18 @@ class WpdDevice:
             raise DeviceError(f"{self.info.name} is not open.")
         return self._content
 
-    # ------------------------------------------------------------ reading
-
     def children(self, parent_id: str) -> list[str]:
         ids: list[str] = []
-        try:
-            enum = self.content.get(
+        with _explained(self.info.name), self.content.get(
                 "EnumObjects", IEnumPortableDeviceObjectIDs, (c_uint32, c_wchar_p, c_void_p),
-                0, parent_id, None)
-        except ComError as exc:
-            raise _explain(exc, self.info.name) from exc
-        with enum:
+                0, parent_id, None) as found:
             while True:
                 batch = (c_void_p * 64)()
                 fetched = c_uint32(0)
-                try:
-                    hr = enum.call(
-                        "Next", (c_uint32, c_void_p, c_void_p), 64, batch, byref(fetched))
-                except ComError as exc:
-                    raise _explain(exc, self.info.name) from exc
-                ids.extend(enum.take_string(batch[i]) for i in range(fetched.value))
+                hr = found.call("Next", (c_uint32, c_void_p, c_void_p), 64, batch, byref(fetched))
+                ids.extend(found.take_string(batch[i]) for i in range(fetched.value))
                 if hr == S_FALSE or fetched.value == 0:
-                    break
-        return ids
+                    return ids
 
     @contextmanager
     def _read(self, object_id: str, *props: PROPERTYKEY) -> Iterator[Com]:
@@ -335,17 +307,15 @@ class WpdDevice:
                     IPortableDeviceKeyCollection) as keys:
             for prop in props:
                 keys.call("Add", (c_void_p,), byref(prop))
-            try:
+            with _explained(self.info.name):
                 values = self._properties.get(
                     "GetValues", IPortableDeviceValues, (c_wchar_p, c_void_p),
                     object_id, keys.address)
-            except ComError as exc:
-                raise _explain(exc, self.info.name) from exc
         with values:
             yield values
 
     def entry(self, object_id: str) -> tuple[Entry, GUID | None]:
-        """Name, kind and size of one object, and its content type."""
+        """Name, type and size of an object."""
         with self._read(object_id, WPD_OBJECT_ORIGINAL_FILE_NAME, WPD_OBJECT_NAME,
                         WPD_OBJECT_CONTENT_TYPE, WPD_OBJECT_SIZE) as values:
             name = (_get_string(values, WPD_OBJECT_ORIGINAL_FILE_NAME)
@@ -357,8 +327,7 @@ class WpdDevice:
         return Entry(name, is_dir, 0 if is_dir else size), kind
 
     def storages(self) -> list[StorageInfo]:
-        """The places files can go: on a handheld, the SD card and the internal
-        storage, each with the name Explorer shows."""
+        """The SD card and internal storage, named as in Explorer."""
         found: list[StorageInfo] = []
         for object_id in self.children(WPD_DEVICE_OBJECT_ID):
             with self._read(object_id, WPD_OBJECT_CONTENT_TYPE, WPD_FUNCTIONAL_OBJECT_CATEGORY,
@@ -384,8 +353,6 @@ class WpdDevice:
             raise DeviceError(f"{self.info.name} did not say how much room is left.")
         return free
 
-    # ------------------------------------------------------------ writing
-
     def make_folder(self, parent_id: str, name: str) -> str:
         with _values(self.runtime) as values:
             _set_string(values, WPD_OBJECT_PARENT_ID, parent_id)
@@ -405,8 +372,7 @@ class WpdDevice:
     def upload(self, parent_id: str, name: str, local: Path,
                on_progress: Progress | None = None,
                cancelled: Cancelled | None = None) -> str:
-        """Copy `local` into the folder `parent_id` as `name`. Nothing is kept
-        on the device unless the whole file arrives."""
+        """Copy `local` into a folder on the device. It is all or nothing."""
         size = local.stat().st_size
         with _values(self.runtime) as values:
             _set_string(values, WPD_OBJECT_PARENT_ID, parent_id)
@@ -425,53 +391,45 @@ class WpdDevice:
             except ComError as exc:
                 raise DeviceError(f"{self.info.name} would not accept {name} ({exc}).") from exc
             self.content.take_string(cookie.value)
-        stream = Com(stream_out.value or 0, IPortableDeviceDataStream, self.runtime)
-        committed = False
-        try:
-            chunk = max(int(optimal.value), _MIN_CHUNK)
-            buffer = ctypes.create_string_buffer(chunk)
-            sent = 0
-            last = -1
-            with local.open("rb") as handle:
-                while True:
-                    if cancelled is not None and cancelled():
-                        raise SendCancelled(f"Stopped while sending {name}.")
-                    read = handle.readinto(buffer)
-                    if not read:
-                        break
-                    written = c_uint32(0)
-                    try:
-                        stream.call("Write", (c_void_p, c_uint32, c_void_p),
-                                    buffer, read, byref(written))
-                    except ComError as exc:
-                        raise _explain(exc, self.info.name) from exc
-                    if written.value != read:
-                        raise DeviceError(f"{self.info.name} took only part of {name}.")
-                    sent += read
-                    if on_progress is not None and size:
-                        percent = min(99, sent * 100 // size)
-                        if percent != last:
-                            last = percent
-                            on_progress(percent)
-            if sent != size:
-                raise DeviceError(f"{name} changed size while it was being sent.")
+        chunk = max(int(optimal.value), _MIN_CHUNK)
+        with Com(stream_out.value or 0, IPortableDeviceDataStream, self.runtime) as stream:
             try:
-                stream.call("Commit", (c_uint32,), STGC_DEFAULT)
-            except ComError as exc:
-                raise _explain(exc, self.info.name) from exc
-            committed = True
-            out = c_void_p()
-            object_id = ""
-            if stream.raw("GetObjectID", (c_void_p,), byref(out)) >= 0:
-                object_id = stream.take_string(out.value)
-            if on_progress is not None:
-                on_progress(100)
-            return object_id
-        finally:
-            if not committed:
+                self._write(stream, local, size, chunk, on_progress, cancelled)
+                with _explained(self.info.name):
+                    stream.call("Commit", (c_uint32,), STGC_DEFAULT)
+            except BaseException:
                 with suppress(ComError):
                     stream.raw("Revert", ())
-            stream.release()
+                raise
+            if on_progress is not None:
+                on_progress(100)
+            out = c_void_p()
+            if stream.raw("GetObjectID", (c_void_p,), byref(out)) < 0:
+                return ""
+            return stream.take_string(out.value)
+
+    def _write(self, stream: Com, local: Path, size: int, chunk: int,
+               on_progress: Progress | None, cancelled: Cancelled | None) -> None:
+        buffer = ctypes.create_string_buffer(chunk)
+        sent, percent = 0, -1
+        with local.open("rb") as handle, _explained(self.info.name):
+            while True:
+                if cancelled is not None and cancelled():
+                    raise SendCancelled(f"Stopped while sending {local.name}.")
+                read = handle.readinto(buffer)
+                if not read:
+                    break
+                written = c_uint32(0)
+                stream.call("Write", (c_void_p, c_uint32, c_void_p),
+                            buffer, read, byref(written))
+                if written.value != read:
+                    raise DeviceError(f"{self.info.name} took only part of {local.name}.")
+                sent += read
+                if on_progress is not None and size and percent != min(99, sent * 100 // size):
+                    percent = min(99, sent * 100 // size)
+                    on_progress(percent)
+        if sent != size:
+            raise DeviceError(f"{local.name} changed size while it was being sent.")
 
     def delete(self, object_id: str) -> None:
         with create(self.runtime, CLSID_PortableDevicePropVariantCollection,
@@ -487,23 +445,17 @@ class WpdDevice:
                     PORTABLE_DEVICE_DELETE_NO_RECURSION, ids.address, None)
             except ComError as exc:
                 raise DeviceError(f"{self.info.name} would not remove the file ({exc}).") from exc
-            # S_FALSE means at least one object was not deleted. Treating that
-            # as success drops it from the cache and the next send writes a
-            # second copy beside the one still there.
+            # S_FALSE means something couldn't be deleted. Sending now would leave two
+            # copies.
             if removed == S_FALSE:
                 raise DeviceError(f"{self.info.name} could not remove the file.")
 
 
-# ----------------------------------------------------- one storage, by path
-
-
 class WpdStorage:
-    """A `DeviceFS` over one storage of an open device, rooted at a folder in it.
+    """`DeviceFS` for one storage of an open device.
 
-    WPD addresses everything by object id, so each path is walked one folder at
-    a time and what was seen is remembered for the session. Listing a folder
-    with a few hundred games costs a round trip per game, and a batch touches
-    the same few platform folders over and over.
+    WPD only knows object ids, so paths are looked up folder by folder. Listing a large
+    folder is slow, so the results are kept.
     """
 
     def __init__(self, device: WpdDevice, storage: StorageInfo,
@@ -585,9 +537,7 @@ class WpdStorage:
         folder_id = self._folder_id(parts[:-1], create_missing=True)
         name = parts[-1]
         object_id = self.device.upload(folder_id, name, local, on_progress, cancelled)
-        # The size on the device, not the size of the file on this PC. The
-        # check after a send compares the two, and caching the local size
-        # made a short copy look complete.
+        # Ask the device, so a copy that came out short is noticed.
         recorded, _kind = self.device.entry(object_id)
         self._listing(folder_id)[key(name)] = (
             object_id, Entry(recorded.name or name, False, recorded.size))
@@ -602,15 +552,9 @@ class WpdStorage:
         self.device.delete(hit[0])
         del listing[key(parts[-1])]
 
-    def refresh(self) -> None:
-        """Forget what was listed; the device may have changed since."""
-        self._listings.clear()
-
 
 def pick_device(devices: list[DeviceInfo], target: DeviceTarget) -> DeviceInfo | None:
-    """The device this target means: the same id, or failing that the only
-    device with the same name. Two devices with one name is ambiguous, and
-    sending to the wrong one is worse than asking."""
+    """The device with this id, or else the only one with this name."""
     for info in devices:
         if info.device_id == target.device_id:
             return info

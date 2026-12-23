@@ -1,20 +1,4 @@
-"""Find what would make a batch fail, before Start runs anything.
-
-Pressing Start with chdman missing turned every row red, one after
-another, with the reason in a log that was closed. A missing `prod.keys`
-was found only when the first Switch row failed, and a file whose console
-was not recognised was quietly written next to its original instead of
-into the ROMs folder. All three are knowable before anything runs, so the window
-asks about them up front and offers a fix or a way to leave those files out.
-
-Which program a row needs follows the runner exactly: a Move, or a file
-that is already the container its platform wants, is only copied, and
-opening a 3DS file falls back to the built-in decoder. Warning about a
-program those rows never call would teach people to ignore the warning.
-
-What each converter runs: `core.converters`.
-Program keys: `core.tools.manifest`.
-"""
+"""Problems that can be found before Start runs anything."""
 
 from __future__ import annotations
 
@@ -28,7 +12,7 @@ from aynthor.core.models import CompressionFormat, ConversionMode, QueueItem
 from aynthor.core.settings import FormatSettings
 from aynthor.core.system import find_prod_keys
 
-# Program keys from the manifest, per format. A tuple is "any one of these".
+# Tools for each format. One of the names in a tuple is enough.
 _PROGRAM: dict[CompressionFormat, tuple[str, ...]] = {
     CompressionFormat.CHD: ("chdman",),
     CompressionFormat.RVZ: ("DolphinTool",),
@@ -58,13 +42,15 @@ class Problem:
 
     @property
     def blocking(self) -> bool:
-        """Whether those rows would fail. An unknown console still converts;
-        it just does not land in the ROMs folder."""
+        """A row without a known console still works. It just isn't put in the ROMs folder."""
         return self.kind is not ProblemKind.UNKNOWN_PLATFORM
 
 
 def needed_programs(item: QueueItem) -> list[tuple[str, ...]]:
-    """What this row needs installed. Each entry is met by any one of its keys."""
+    """Tools this row needs. One name from each tuple is enough.
+
+    A file that is only copied needs none.
+    """
     if item.format is None or (item.tool_options or {}).get("on_disk"):
         return []
     needs: list[tuple[str, ...]] = []
@@ -84,7 +70,7 @@ def missing_programs(
     queue: list[tuple[int, QueueItem]],
     is_available: Callable[[str], bool],
 ) -> dict[str, list[int]]:
-    """Program key to the rows that cannot run without it, in queue order."""
+    """Tool name -> rows that need it."""
     missing: dict[str, list[int]] = {}
     for row, item in queue:
         for choices in needed_programs(item):
@@ -101,11 +87,10 @@ def check_queue(
     find_keys: Callable[[], Path | None] = find_prod_keys,
     device_ready: Callable[[], str] | None = None,
 ) -> list[Problem]:
-    """Every problem in the queue, blocking ones first.
+    """Everything wrong with the queue, starting with what would fail.
 
-    `device_ready` answers "" when the device games are going to can be
-    opened, or why it cannot. It is asked only when some row would be sent,
-    because asking means talking to USB.
+    `device_ready` returns "" or the reason the device can't be opened. It is only called if
+    something would be sent there.
     """
     problems: list[Problem] = []
 

@@ -1,10 +1,9 @@
-"""Running a batch: what is skipped, what is converted, what is sent, and what
-is deleted afterwards. No Qt and no real converter: `get_converter` is
-replaced by a fake that writes a known output."""
+"""Running a batch with a fake converter: what is skipped, converted, sent and deleted."""
 
 from __future__ import annotations
 
 import os
+import sys
 import time
 import zipfile
 from contextlib import contextmanager
@@ -14,15 +13,16 @@ import pytest
 
 from aynthor.core import batch as batch_module
 from aynthor.core.batch import Batch, Events, Outcome
-from aynthor.core.device import DeviceError, MemoryFS
+from aynthor.core.device import DeviceError
 from aynthor.core.models import CompressionFormat, ConversionJob, ConversionMode
+from aynthor.core.system import run_tool
+from memory_fs import MemoryFS
 
 P = PurePosixPath
 
 
 class FakeConverter:
-    """Writes `out:` plus the input's bytes, so the output is smaller than
-    nothing and bigger than nothing, and its origin can be checked."""
+    """Writes `out:` and the input's bytes."""
 
     calls: list[Path]
 
@@ -86,12 +86,7 @@ def file(path: Path, data: bytes = b"cue-and-bin") -> Path:
     return path
 
 
-# ------------------------------------------------------------ local folders
-
-
 def test_skip_is_decided_when_the_job_starts(tmp_path, converter):
-    """Not when the file was added and not when Start was pressed: the job
-    is in the batch and reports why nothing was done."""
     source = file(tmp_path / "game.cue")
     done = file(tmp_path / "game.chd", b"old")
     result = run([job(source, done)])
@@ -128,8 +123,7 @@ def test_a_file_already_where_it_belongs_is_skipped_with_a_reason(tmp_path, conv
 
 
 def test_moving_a_file_onto_itself_is_skipped_not_deleted(tmp_path, converter):
-    """The card was chosen as the destination and the game already sits on
-    it. A move onto itself followed by "delete the source" would lose it."""
+    """"Delete the source" would delete the only copy."""
     rom = file(tmp_path / "ROMs" / "psx" / "Game.chd", b"disc")
     moving = job(rom, rom, fmt=CompressionFormat.CHD)
     moving.options["mode"] = ConversionMode.MOVE.value
@@ -170,9 +164,9 @@ def test_a_member_job_restores_the_archive_path_after_unpacking(tmp_path, conver
 
 
 def test_a_stale_output_does_not_authorise_deleting_the_source(tmp_path):
-    """On overwrite a leftover from an earlier run met every other guard by
-    itself, and a converter exiting zero without writing anything would have
-    deleted the source against somebody else's file."""
+    """The converter says it worked but wrote nothing, and the file there is from an earlier
+    run.
+    """
     source = file(tmp_path / "game.iso", b"\0" * 2048)
     stale = file(tmp_path / "game.chd", b"\0" * 2048)
     single = job(source, stale)
@@ -184,8 +178,7 @@ def test_a_stale_output_does_not_authorise_deleting_the_source(tmp_path):
 
 
 def test_the_runner_can_fold_a_loose_rom_into_its_own_folder(tmp_path):
-    """Folding `Game.7z` into `Game.7z/Game.7z` asks for a folder whose path
-    is the source file; creating the parent first used to raise."""
+    """`Game.7z/Game.7z` needs a folder with the name of the source file."""
     rom = file(tmp_path / "snes" / "Front Mission.7z", b"archive-bytes")
     out = tmp_path / "snes" / "Front Mission.7z" / "Front Mission.7z"
     ok, message = Batch([]).execute(0, job(rom, out, fmt=CompressionFormat.SEVEN_ZIP,
@@ -217,9 +210,7 @@ def test_an_archive_is_deleted_only_after_its_last_disc(tmp_path, converter):
 
 
 def test_a_skipped_disc_still_lets_the_archive_finish(tmp_path, converter):
-    """Disc 1 is already converted and skipped; disc 2 converts. The skipped
-    disc must still count, or the shared unpacked copy is never cleaned up
-    and the archive never deleted."""
+    """Disc 1 is skipped and disc 2 is converted. The archive is done after both."""
     archive = tmp_path / "ff7.zip"
     with zipfile.ZipFile(archive, "w") as opened:
         opened.writestr("FF7 (Disc 1).cue", b"one")
@@ -252,9 +243,6 @@ def test_cancel_stops_before_the_next_job(tmp_path, converter):
     assert any("Stopped with 1 left" in line for line in recorder.logs)
 
 
-# ------------------------------------------------------------------ devices
-
-
 def staged_job(tmp_path: Path, name: str = "Spyro", data: bytes = b"track data",
                **options) -> ConversionJob:
     source = file(tmp_path / "Downloads" / f"{name}.cue", data)
@@ -282,8 +270,6 @@ def test_a_game_already_on_the_device_is_not_converted(tmp_path, converter):
 
 
 def test_a_finished_file_is_sent_as_it_is(tmp_path, converter):
-    """A `.chd` bound for the device's psx folder is only copied across; it
-    is not staged first."""
     device = MemoryFS("AYN Thor")
     source = file(tmp_path / "Downloads" / "Spyro.chd", b"finished chd")
     staged = tmp_path / "Staging" / "psx" / "Spyro.chd"
@@ -306,7 +292,7 @@ def test_a_failed_send_keeps_the_converted_copy_for_next_time(tmp_path, converte
     assert "goes across on the next Start" in message
     assert single.output_path.is_file()
 
-    # The cable is back: the second Start sends without converting again.
+    # The cable is back, and the game isn't converted again.
     device.fail_after = None
     again = job(single.input_path, tmp_path / "Staging" / "psx" / "Spyro.chd",
                 remote="psx/Spyro.chd")
@@ -374,9 +360,6 @@ def test_rename_on_the_device_says_what_it_was_called(tmp_path, converter):
     assert device.read(P("psx/Spyro.chd")) == b"other game"
 
 
-# ------------------------------------------------------- cue sheets and tracks
-
-
 def _cue(folder: Path, name: str = "Game") -> Path:
     file(folder / f"{name} (Track 1).bin", b"1" * 40)
     file(folder / f"{name} (Track 2).bin", b"2" * 20)
@@ -412,8 +395,7 @@ def _sheet(folder: Path, cue_name: str, track_name: str, data: bytes) -> Path:
 
 
 def test_two_discs_that_share_a_track_name_do_not_overwrite_each_other(tmp_path, converter):
-    """Both sheets list track01.bin. The second must not replace the first's
-    track, and must not delete its own copy from this PC."""
+    """Both sheets list track01.bin."""
     alpha = _sheet(tmp_path / "A", "Alpha.cue", "track01.bin", b"AAAA")
     beta = _sheet(tmp_path / "B", "Beta.cue", "track01.bin", b"BBBB")
     device = MemoryFS("AYN Thor")
@@ -493,7 +475,7 @@ def test_stop_during_conversion_does_not_delete_the_copy_on_the_device(tmp_path,
     converter.convert = convert_then_cancel
     runner.run()
     assert device.read(P("psx/Spyro.chd")) == b"keep-me"
-    assert recorder.finished[0][1] is Outcome.FAILED
+    assert recorder.finished[0][1] is Outcome.SKIPPED
     assert "Stopped" in recorder.finished[0][2]
 
 
@@ -528,8 +510,7 @@ def test_deleting_a_converted_cue_deletes_its_tracks(tmp_path, converter):
 
 
 def test_a_renamed_copy_keeps_the_tracks_it_shares_with_the_source(tmp_path, converter):
-    """Rename put `Game_1.cue` next to `Game.cue`; both list the same tracks,
-    and deleting the source must not take them from the copy."""
+    """`Game_1.cue` and `Game.cue` list the same tracks."""
     sheet = _cue(tmp_path / "psx")
     file(tmp_path / "out" / "Game.cue", b"someone else's")
     moved = job(sheet, tmp_path / "out" / "Game.cue", mode=ConversionMode.MOVE,
@@ -551,3 +532,196 @@ def test_moving_a_cue_out_of_a_zip_brings_its_tracks(tmp_path, converter):
     result = run([job(archive, out, mode=ConversionMode.MOVE, member="Game.cue")])
     assert result.finished[0][1] is Outcome.DONE
     assert (out.parent / "Game.bin").read_bytes() == b"b" * 30
+
+
+def test_a_disc_that_was_cut_off_goes_on_where_it_stopped(tmp_path, converter):
+    """The tracks are sent before the sheet, so the next run finds them there."""
+    sheet = _cue(tmp_path / "Downloads")
+    device = MemoryFS("AYN Thor")
+    device.write(P("psx/Other.cue"), b"another disc")
+    device.write(P("psx/Game (Track 1).bin"), b"1" * 40)
+    result = run([job(sheet, tmp_path / "stage" / "Game.cue", mode=ConversionMode.MOVE,
+                      remote="psx/Game.cue")], device=device)
+    assert result.finished == [(1, Outcome.DONE, "Sent to AYN Thor.")]
+    assert device.read(P("psx/Game (Track 2).bin")) == b"2" * 20
+    assert device.stat(P("psx/Game.cue")) is not None
+    assert P("psx/Game (Track 1).bin") not in device.uploads
+
+
+class Unzips(FakeConverter):
+    def convert(self, job: ConversionJob):
+        for name in ("Game.sfc", "extra/readme.txt"):
+            file(job.output_path / name, name.encode())
+        return True, "Unzipped."
+
+
+def test_an_unzipped_folder_is_sent_and_not_left_on_this_pc(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: Unzips())
+    device = MemoryFS("AYN Thor")
+    device.write(P("snes/Game/Game.sfc"), b"Game.sfc")      # from a run that was stopped
+    source = file(tmp_path / "Game.7z")
+    staged = tmp_path / "stage" / "snes" / "Game"
+    result = run([job(source, staged, fmt=CompressionFormat.SEVEN_ZIP,
+                      mode=ConversionMode.DECOMPRESS, remote="snes/Game")], device=device)
+    assert result.finished == [(1, Outcome.DONE, "Sent to AYN Thor.")]
+    assert device.read(P("snes/Game/extra/readme.txt")) == b"extra/readme.txt"
+    assert not staged.exists()
+
+
+class Renames(FakeConverter):
+    def convert(self, job: ConversionJob):
+        job.output_path = job.output_path.with_suffix(".cia")
+        return super().convert(job)
+
+
+def test_the_device_gets_the_extension_the_converter_settled_on(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: Renames())
+    device = MemoryFS("AYN Thor")
+    result = run([job(file(tmp_path / "Game.z3ds"), tmp_path / "stage" / "Game.cci",
+                      fmt=CompressionFormat.Z3DS, mode=ConversionMode.DECOMPRESS,
+                      remote="n3ds/Game.cci")], device=device)
+    assert result.finished == [(1, Outcome.DONE, "Sent to AYN Thor.")]
+    assert device.stat(P("n3ds/Game.cia")) is not None
+    assert device.stat(P("n3ds/Game.cci")) is None
+
+
+class Breaks(FakeConverter):
+    """Writes half of the output, then fails or raises."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        super().__init__()
+        self.error = error
+
+    def convert(self, job: ConversionJob):
+        file(job.output_path, b"half")
+        if job.output_path.suffix == ".cue":
+            file(job.output_path.with_suffix(".bin"), b"half")
+        if self.error:
+            raise self.error
+        return False, "Stopped."
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("boom")])
+def test_half_a_game_is_not_left_behind(tmp_path, monkeypatch, error):
+    """The next run would find it there and skip the game."""
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: Breaks(error))
+    source = file(tmp_path / "Game.iso")
+    result = run([job(source, tmp_path / "ROMs" / "Game.chd" / "Game.chd")])
+    assert result.finished[0][1] is Outcome.FAILED
+    assert not (tmp_path / "ROMs" / "Game.chd").exists()
+    assert source.is_file()
+
+
+def test_only_what_the_failed_job_wrote_is_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: Breaks())
+    source = file(tmp_path / "Game.chd")
+    save = file(tmp_path / "Game.sav", b"40 hours")
+    other = file(tmp_path / "Game (Disc 2).bin", b"disc 2")
+    result = run([job(source, tmp_path / "Game.cue", mode=ConversionMode.DECOMPRESS)])
+    assert result.finished[0][1] is Outcome.FAILED
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        p.name for p in (source, save, other))
+
+
+def test_a_converter_that_writes_nothing_has_failed(tmp_path, monkeypatch):
+    class Silent(FakeConverter):
+        def convert(self, _job):
+            return True, "Converted."
+
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: Silent())
+    source = file(tmp_path / "Game.iso")
+    result = run([job(source, tmp_path / "Game.chd", delete_source=True)])
+    assert result.finished[0][1] is Outcome.FAILED
+    assert source.is_file()
+
+
+def test_a_ds_game_is_trimmed_where_it_is(tmp_path, converter):
+    """The output is the input here, which doesn't count as already there."""
+    game = file(tmp_path / "Game.nds")
+    result = run([job(game, game, fmt=CompressionFormat.NDS_TRIM)])
+    assert result.finished[0][1] is Outcome.DONE
+    assert game.read_bytes().startswith(b"out:")
+    assert list(tmp_path.iterdir()) == [game]
+
+
+def test_a_failed_trim_leaves_the_game_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: Breaks())
+    game = file(tmp_path / "Game.nds", b"the only copy")
+    result = run([job(game, game, fmt=CompressionFormat.NDS_TRIM)])
+    assert result.finished[0][1] is Outcome.FAILED
+    assert game.read_bytes() == b"the only copy"
+
+
+def test_a_failed_overwrite_keeps_the_old_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: Breaks())
+    old = file(tmp_path / "Game.chd", b"finished last week")
+    run([job(file(tmp_path / "Game.iso"), old)], policy="overwrite")
+    assert old.read_bytes() == b"finished last week"
+
+
+def test_the_final_name_appears_only_when_the_game_is_finished(tmp_path, monkeypatch):
+    seen: list[bool] = []
+    output = tmp_path / "out" / "Game.chd"
+
+    class Watches(FakeConverter):
+        def convert(self, job):
+            ok = super().convert(job)
+            seen.append(output.exists())
+            return ok
+
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: Watches())
+    run([job(file(tmp_path / "Game.iso"), output)])
+    assert seen == [False]
+    assert output.is_file()
+    assert list(output.parent.iterdir()) == [output]
+
+
+class WritesDisc(FakeConverter):
+    def convert(self, job):
+        file(job.output_path, b'FILE "Game.bin" BINARY')
+        file(job.output_path.with_suffix(".bin"), b"x" * 5000)
+        return True, "Converted."
+
+
+def test_a_disc_comes_back_with_its_tracks_and_its_full_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: WritesDisc())
+    one = job(file(tmp_path / "Game.chd"), tmp_path / "Game.cue", mode=ConversionMode.DECOMPRESS)
+    run([one])
+    assert (tmp_path / "Game.bin").stat().st_size == 5000
+    assert one.output_size > 5000
+
+
+def test_a_track_of_another_disc_is_not_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: WritesDisc())
+    other = file(tmp_path / "Game.bin", b"another disc")
+    result = run([job(file(tmp_path / "Game.chd"), tmp_path / "Game.cue",
+                      mode=ConversionMode.DECOMPRESS)])
+    assert result.finished == [(1, Outcome.FAILED, "Game.bin is already there.")]
+    assert other.read_bytes() == b"another disc"
+    assert not (tmp_path / "Game.cue").exists()
+
+
+def test_folders_left_by_a_crash_are_removed_after_a_day(tmp_path, converter):
+    old, new = tmp_path / ".aynthor-job-old", tmp_path / ".aynthor-job-new"
+    for folder in (old, new):
+        file(folder / "Game.chd")
+    long_ago = time.time() - 2 * batch_module.LEFTOVER_AGE
+    os.utime(old, (long_ago, long_ago))
+    run([job(file(tmp_path / "Game.iso"), tmp_path / "Game.chd")])
+    assert not old.exists()
+    assert new.exists()
+
+
+def test_a_game_the_user_stopped_is_not_a_failure(tmp_path, monkeypatch):
+    class Stopped(FakeConverter):
+        def convert(self, _job):
+            batch.cancel()
+            return False, "Compressing, 19.3% complete... (ratio=0.0%)"
+
+    monkeypatch.setattr(batch_module, "get_converter", lambda _fmt: Stopped())
+    recorder = Recorder()
+    batch = Batch([(1, job(file(tmp_path / "Game.iso"), tmp_path / "Game.chd"))],
+                  events=recorder.events())
+    batch.run()
+    assert recorder.finished == [(1, Outcome.SKIPPED, "Stopped before it was finished.")]
+    assert run_tool(sys.executable, ["-c", ""]).returncode == 0     # tools can run again

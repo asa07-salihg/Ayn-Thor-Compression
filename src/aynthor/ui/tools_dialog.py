@@ -1,30 +1,4 @@
-"""The Tools window: what is installed, what is missing, what is behind.
-
-The app converts nothing without binaries it does not ship, so the first
-question a new user has is why nothing works. This answers it in one place:
-which tool each format needs, whether it is present, which version is
-pinned, and what licence it carries.
-
-Downloads run on a worker thread with a live log rather than a spinner,
-because a failed download is common (a release asset moves, a proxy
-interferes) and the reason matters more than the progress.
-
-**Check for updates** asks each project for its tags. When something is
-behind, **Update N tools** downloads that tag, hashes it, and remembers
-the hash in `tools/pins.json` so the next open still trusts it.
-
-A tool can also be present and still not be the one this release pins,
-which is what happens after an app update moves a pin. Those rows say
-**Needs update** and the Download button replaces them from the manifest.
-
-DolphinTool is offered two ways. Dolphin publishes no checksums for its
-Windows builds, so if the user already has Dolphin, copying the exe they
-already trust is the better option and the button says so.
-
-The tool list: `core.tools.manifest`, with licences and provenance in
-THIRD-PARTY-NOTICES.md.
-The version check: `core.tools.versions`.
-"""
+"""The Tools window: install, check and update the converters."""
 
 from __future__ import annotations
 
@@ -49,6 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from aynthor.core.text import counted
 from aynthor.core.tools.manager import ToolsManager
 from aynthor.core.tools.manifest import INSTALLABLE
 from aynthor.core.tools.pins import effective_version
@@ -57,22 +32,21 @@ from aynthor.ui import theme
 
 _ROLE_KEY = Qt.ItemDataRole.UserRole
 
-# What each program is for, in the words of someone filling a card.
-_USED_FOR = {
-    "chdman": "PlayStation, PS2, PSP, Dreamcast and other disc games",
+USED_FOR = {
+    "chdman": "PlayStation, PS2, PSP and other disc games",
     "DolphinTool": "GameCube and Wii games",
     "maxcso": "PSP games",
-    "7z": "Cartridge and arcade games, and opening .7z downloads",
+    "7z": "Cartridge and arcade games, .7z downloads",
     "ndstrim": "Nintendo DS games",
     "rom-converto": "Nintendo 3DS and Wii U games",
-    "3ds-decryptor": "Getting Nintendo 3DS games ready to compress",
+    "3ds-decryptor": "Decrypting Nintendo 3DS games",
     "z3ds_compress": "Nintendo 3DS games",
     "nsz": "Nintendo Switch games",
 }
 
 
 class InstallWorker(QThread):
-    """Installs every missing or outdated program off the UI thread."""
+    """Installs what is missing or outdated."""
 
     log = Signal(str)
     done = Signal(list)
@@ -90,8 +64,15 @@ class _VersionWorker(QThread):
         self.done.emit()
 
 
+def end_check(worker: QThread | None) -> None:
+    """End a check for updates whose window is closing. It only reads, so it can be cut off."""
+    if worker is not None and worker.isRunning() and not worker.wait(2000):
+        worker.terminate()
+        worker.wait()
+
+
 class _UpgradeWorker(QThread):
-    """Installs each behind tool's newest tag off the UI thread."""
+    """Updates tools to their newest version."""
 
     log = Signal(str)
     done = Signal(list)
@@ -125,9 +106,8 @@ class ToolsDialog(QDialog):
         self._install_worker: InstallWorker | None = None
         self._version_worker: _VersionWorker | None = None
         self._upgrade_worker: _UpgradeWorker | None = None
-        # Reasons already written to the log this run; see `_on_version_report`.
         self._reasons_logged: set[str] = set()
-        # (key, tag) found by the last Check for updates run.
+        # (tool, version) from the last check.
         self._pending_upgrades: list[tuple[str, str]] = []
 
         layout = QVBoxLayout(self)
@@ -135,8 +115,8 @@ class ToolsDialog(QDialog):
         layout.setSpacing(9)
 
         intro = QLabel(
-            "These free programs do the actual converting. Each one is downloaded from "
-            "its own project and checked against a known fingerprint before it is used.")
+            "The converting is done by these programs. The app downloads each one from its "
+            "own project.")
         intro.setWordWrap(True)
         intro.setProperty("role", "second")
         layout.addWidget(intro)
@@ -186,11 +166,21 @@ class ToolsDialog(QDialog):
 
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         box.rejected.connect(self.reject)
-        box.accepted.connect(self.accept)
         layout.addWidget(box)
 
         self.refresh()
         self._show_details(False)
+
+    def _installing(self) -> bool:
+        return any(worker is not None and worker.isRunning()
+                   for worker in (self._install_worker, self._upgrade_worker))
+
+    def reject(self) -> None:
+        if self._installing():
+            self._say("Still installing. This window can be closed when it's done.")
+            return
+        end_check(self._version_worker)
+        super().reject()
 
     def _say(self, text: str) -> None:
         self.log.show()
@@ -214,8 +204,7 @@ class ToolsDialog(QDialog):
 
         self.check_button = QPushButton("Check for updates")
         self.check_button.setToolTip(
-            "Ask each project for its latest tag. If something is newer, an\n"
-            "Update button appears that downloads it and records its checksum.")
+            "Ask each project for its newest version. Nothing is downloaded yet.")
         self.check_button.clicked.connect(self._check_versions)
         row.addWidget(self.check_button)
 
@@ -223,8 +212,8 @@ class ToolsDialog(QDialog):
         self.upgrade_button.setVisible(False)
         self.upgrade_button.setProperty("accent", True)
         self.upgrade_button.setToolTip(
-            "Download the newer builds found by Check for updates.\n"
-            "Each file is hashed and the hash is kept next to the tool.")
+            "Download the new versions. Their checksums are saved, so a file that\n"
+            "changes later is noticed.")
         self.upgrade_button.clicked.connect(self._upgrade_behind)
         row.addWidget(self.upgrade_button)
 
@@ -235,21 +224,18 @@ class ToolsDialog(QDialog):
 
         pick_dolphin = QPushButton("Use my own DolphinTool...")
         pick_dolphin.setToolTip(
-            "Copy DolphinTool.exe out of a Dolphin install you already have.\n"
-            "Preferred over downloading: Dolphin publishes no checksum to verify against.")
+            "Copy DolphinTool.exe from the Dolphin you already have. That's safer than\n"
+            "downloading it here, because Dolphin doesn't publish checksums.")
         pick_dolphin.clicked.connect(self._pick_dolphin)
         row.addWidget(pick_dolphin)
 
         row.addStretch()
         return row
 
-    # ------------------------------------------------------------------ table
-
     def refresh(self) -> None:
         self.manager.refresh()
         status = self.manager.status()
-        # Installed is not the same question as current: a pin that moved in a
-        # newer release of this app leaves the old binary sitting in tools/.
+        # The tool is there, but a new release of the app may expect another version.
         stale = set(self.manager.outdated())
         self.table.setRowCount(len(INSTALLABLE))
 
@@ -270,8 +256,8 @@ class ToolsDialog(QDialog):
             if outdated:
                 state.setForeground(theme.color("warn"))
                 state.setToolTip(
-                    f"The copy in tools/ is not the {spec.version} this release pins.\n"
-                    "Press the button below to replace it with the pinned build.")
+                    f"This isn't version {spec.version}, which this app was made for.\n"
+                    "Press the button below to replace it.")
             else:
                 state.setForeground(theme.color("ok" if installed else "textThird"))
             self.table.setItem(row, self.COL_STATUS, state)
@@ -282,15 +268,14 @@ class ToolsDialog(QDialog):
             if unverifiable:
                 pinned.setForeground(theme.color("warn"))
                 pinned.setToolTip(
-                    "This project publishes no checksum for its builds, so the download "
-                    "cannot be verified. Prefer a copy you already have.")
+                    "Dolphin doesn't publish checksums, so this download can't be checked.")
             elif shown_version != spec.version:
                 pinned.setToolTip(
-                    f"Installed from Check for updates. This release pins {spec.version}.")
+                    f"Updated by you. The app comes with {spec.version}.")
             self.table.setItem(row, self.COL_PINNED, pinned)
 
             self.table.setItem(row, self.COL_LATEST, QTableWidgetItem(""))
-            used_for = QTableWidgetItem(_USED_FOR.get(spec.key, ", ".join(spec.formats)))
+            used_for = QTableWidgetItem(USED_FOR.get(spec.key, ", ".join(spec.formats)))
             used_for.setToolTip(f"Formats: {', '.join(spec.formats)}")
             self.table.setItem(row, self.COL_FORMATS, used_for)
             licence = QTableWidgetItem(spec.license)
@@ -302,13 +287,12 @@ class ToolsDialog(QDialog):
         if missing == 0 and not stale:
             self.download_button.setText("Everything is installed")
         elif missing == 0:
-            self.download_button.setText(
-                f"Update {len(stale)} program{'s' if len(stale) != 1 else ''}")
+            self.download_button.setText(f"Update {counted(len(stale), 'program')}")
         elif stale:
             self.download_button.setText(f"Install {missing} missing, update {len(stale)}")
         else:
             self.download_button.setText(
-                f"Install {missing} missing program{'s' if missing != 1 else ''}")
+                f"Install {counted(missing, 'missing program')}")
         self.location.setText(f"Installed in: {self.manager.tools_root}")
 
     def _row_of(self, key: str) -> int:
@@ -322,8 +306,6 @@ class ToolsDialog(QDialog):
         spec = next((s for s in INSTALLABLE if s.key == key), None)
         if spec is not None:
             QDesktopServices.openUrl(QUrl(releases_url(spec)))
-
-    # -------------------------------------------------------------- installing
 
     def _download(self) -> None:
         self.download_button.setEnabled(False)
@@ -349,8 +331,6 @@ class ToolsDialog(QDialog):
         shutil.copy2(path, self.manager.tools_root / "DolphinTool.exe")
         self._say(f"Copied DolphinTool from {path}")
         self.refresh()
-
-    # ---------------------------------------------------------- version check
 
     def _check_versions(self) -> None:
         if self._version_worker is not None and self._version_worker.isRunning():
@@ -385,9 +365,7 @@ class ToolsDialog(QDialog):
                 self._pending_upgrades.append((report.spec.key, report.latest))
         elif report.status in (Status.UNKNOWN, Status.MANUAL):
             cell.setForeground(theme.color("textThird"))
-            # "could not check" on its own reads as a fault in the tool. Say why,
-            # but only once: when GitHub is rate limiting, every remaining row
-            # carries the same sentence and nine copies of it is not a log.
+            # Log each reason once. After GitHub's rate limit it is the same for every tool.
             if report.status is Status.UNKNOWN and report.detail not in self._reasons_logged:
                 self._reasons_logged.add(report.detail)
                 self._say(report.detail)
@@ -400,15 +378,13 @@ class ToolsDialog(QDialog):
         count = len(self._pending_upgrades)
         if count == 0:
             self.upgrade_button.setVisible(False)
-            self._say("Everything checked is current. Double-click a row to open its release page.")
+            self._say("Nothing newer was found. Double-click a program to open its releases.")
             return
-        label = "tool" if count == 1 else "tools"
-        self.upgrade_button.setText(f"Update {count} {label}")
+        update = f"Update {counted(count, 'program')}"
+        self.upgrade_button.setText(update)
         self.upgrade_button.setVisible(self.details_box.isChecked())
         self.upgrade_button.setEnabled(True)
-        self._say(
-            f"{count} {label} can be updated. Press Update {count} {label} to download "
-            "them. Each file is hashed and the hash is kept next to the tool.")
+        self._say(f"Press {update} to download what's new.")
 
     def _upgrade_behind(self) -> None:
         if not self._pending_upgrades:

@@ -1,30 +1,7 @@
-"""What each platform gets converted to, and with which settings.
+"""Which format and settings each platform gets.
 
-Nobody wants to pick a format nine times for nine systems, so dropping a
-whole card into the window has to work without being told anything. The
-extension usually identifies the platform, and the platform decides both
-the format and the flags that platform's emulator actually needs.
-
-These choices used to be invisible: a PS2 file quietly became a zlib CHD
-with hunk 2048 and nothing said so, let alone let anyone change it. They
-are a `PresetTable` now, shown and edited in Settings, with the built-in
-values kept separately so any row can be put back.
-
-`.iso` is the awkward case, and the reason this looks at the whole path
-rather than the filename. A `.iso` can be PS2, PSP, GameCube or Wii, and
-those want different formats. The ES-DE folder it sits in is the only
-reliable signal, so `ROMs/gc/game.iso` becomes RVZ while `ROMs/ps2/game.iso`
-becomes CHD. With nothing to go on it falls back to PS2, which is the
-largest ISO library on a handheld of this class by a wide margin.
-
-`.zip` and `.7z` are the same kind of ambiguity. A zip in `fbneo/` is an
-arcade romset; a zip in `snes/` is a cartridge dump that should become a
-7z. The extension table still maps `.zip` to FBNeo and `.7z` to SNES for
-files that sit in Downloads with no folder to go on.
-
-Why each platform gets the format it gets: the `reason` on every entry
-below.
-Folder names: `core.esde`.
+An `.iso`, `.zip`, `.chd` or `.bin` can belong to several consoles, so for those the folder
+decides: `ROMs/gc/game.iso` becomes RVZ and `ROMs/ps2/game.iso` becomes CHD.
 """
 
 from __future__ import annotations
@@ -35,7 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from aynthor.core.esde import FOLDER_TO_PLATFORM, platform_from_path
+from aynthor.core.esde import FOLDER_TO_PLATFORM, PLATFORM_LABELS, platform_from_path
 from aynthor.core.formats import FORMAT_CATALOG, detect_format
 from aynthor.core.models import CompressionFormat
 
@@ -53,87 +30,61 @@ class Preset:
                       copy.deepcopy(self.options), self.note)
 
 
-# Order matters: this is the order the Settings page lists them in, grouped the
-# way someone thinks about their card rather than alphabetically.
+_CD = {"chd_type": "createcd", "codecs": ["zlib"], "hunk_size": 0}
+_DVD = {"chd_type": "createdvd", "codecs": ["zlib"], "hunk_size": 2048}
+_DOLPHIN = {"out_fmt": "rvz", "codec": "zstd", "level": 5, "block_size": 131072}
+_7Z = {"archive_type": "7z", "level": 9}
+_ZIP = {"archive_type": "zip", "level": 9}
+
+_CHD, _RVZ = CompressionFormat.CHD, CompressionFormat.RVZ
+_ARCHIVE = CompressionFormat.SEVEN_ZIP
+
+# In the order the settings page shows them.
 _BUILT_IN: tuple[Preset, ...] = (
-    Preset("psx", "PlayStation", CompressionFormat.CHD,
-           {"chd_type": "auto", "codecs": ["zlib"], "hunk_size": 0}),
-    Preset("ps2", "PlayStation 2", CompressionFormat.CHD,
-           {"chd_type": "createdvd", "codecs": ["zlib"], "hunk_size": 2048},
-           note="Change this only if you are not using NetherSX2."),
-    Preset("psp", "PSP", CompressionFormat.CHD,
-           {"chd_type": "createdvd", "codecs": ["zlib"], "hunk_size": 2048},
-           note="Switch the format to CSO if you would rather have the smaller file."),
-    Preset("dreamcast", "Dreamcast", CompressionFormat.CHD,
-           {"chd_type": "createcd", "codecs": ["zlib"], "hunk_size": 0}),
-    Preset("saturn", "Sega Saturn", CompressionFormat.CHD,
-           {"chd_type": "createcd", "codecs": ["zlib"], "hunk_size": 0}),
-    Preset("segacd", "Sega CD / Mega CD", CompressionFormat.CHD,
-           {"chd_type": "createcd", "codecs": ["zlib"], "hunk_size": 0}),
-    Preset("pcenginecd", "PC Engine CD", CompressionFormat.CHD,
-           {"chd_type": "createcd", "codecs": ["zlib"], "hunk_size": 0}),
-    Preset("neogeocd", "Neo Geo CD", CompressionFormat.CHD,
-           {"chd_type": "createcd", "codecs": ["zlib"], "hunk_size": 0}),
-    Preset("3do", "3DO", CompressionFormat.CHD,
-           {"chd_type": "createcd", "codecs": ["zlib"], "hunk_size": 0}),
-    Preset("pcfx", "PC-FX", CompressionFormat.CHD,
-           {"chd_type": "createcd", "codecs": ["zlib"], "hunk_size": 0}),
-    Preset("gc", "GameCube", CompressionFormat.RVZ,
-           {"out_fmt": "rvz", "codec": "zstd", "level": 5, "block_size": 131072},
-           note="Dolphin's own defaults."),
-    Preset("wii", "Wii", CompressionFormat.RVZ,
-           {"out_fmt": "rvz", "codec": "zstd", "level": 5, "block_size": 131072},
-           note="Dolphin's own defaults."),
+    Preset("psx", "PlayStation", _CHD, {**_CD, "chd_type": "auto"}),
+    Preset("ps2", "PlayStation 2", _CHD, _DVD,
+           note="NetherSX2 needs these settings."),
+    Preset("psp", "PSP", _CHD, _DVD,
+           note="CSO makes slightly smaller files."),
+    Preset("dreamcast", "Dreamcast", _CHD, _CD),
+    Preset("saturn", "Sega Saturn", _CHD, _CD),
+    Preset("segacd", "Sega CD / Mega CD", _CHD, _CD),
+    Preset("pcenginecd", "PC Engine CD", _CHD, _CD),
+    Preset("neogeocd", "Neo Geo CD", _CHD, _CD),
+    Preset("3do", "3DO", _CHD, _CD),
+    Preset("pcfx", "PC-FX", _CHD, _CD),
+    Preset("gc", "GameCube", _RVZ, _DOLPHIN, note="Dolphin's own defaults."),
+    Preset("wii", "Wii", _RVZ, _DOLPHIN, note="Dolphin's own defaults."),
     Preset("wiiu", "Wii U", CompressionFormat.WUA, {"level": 0}),
-    Preset("n3ds", "Nintendo 3DS", CompressionFormat.Z3DS, {},
-           note="Run Decrypt 3DS first; encrypted ROMs do not compress."),
-    Preset("nds", "Nintendo DS", CompressionFormat.NDS_TRIM, {},
-           note="melonDS reads no archive, so trimming the padding is all there is."),
+    Preset("n3ds", "Nintendo 3DS", CompressionFormat.Z3DS,
+           note="Run Decrypt 3DS first. Encrypted games don't compress."),
+    Preset("nds", "Nintendo DS", CompressionFormat.NDS_TRIM,
+           note="melonDS can't read archives, so the games are only trimmed."),
     Preset("switch", "Nintendo Switch", CompressionFormat.NSZ,
-           {"level": 18, "comp_mode": "auto"},
-           note="Needs your own prod.keys."),
-    Preset("snes", "SNES", CompressionFormat.SEVEN_ZIP, {"archive_type": "7z", "level": 9}),
-    Preset("megadrive", "Mega Drive", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "7z", "level": 9}),
-    Preset("gba", "Game Boy Advance", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "7z", "level": 9}),
-    Preset("gb", "Game Boy", CompressionFormat.SEVEN_ZIP, {"archive_type": "7z", "level": 9}),
-    Preset("gbc", "Game Boy Color", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "7z", "level": 9}),
-    Preset("mastersystem", "Master System", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "7z", "level": 9}),
-    Preset("gamegear", "Game Gear", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "7z", "level": 9}),
-    Preset("sega32x", "Sega 32X", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "7z", "level": 9}),
-    Preset("pcengine", "PC Engine / TG-16", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "7z", "level": 9},
-           note="HuCard games only. The CD ones live in pcenginecd and become CHD."),
-    Preset("sg-1000", "SG-1000", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "7z", "level": 9}),
-    Preset("fbneo", "Arcade (FBNeo)", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "zip", "level": 9},
-           note="Leave this on ZIP: FBNeo will not look inside a 7z."),
-    Preset("mame", "Arcade (MAME)", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "zip", "level": 9},
-           note="Leave this on ZIP: MAME will not look inside a 7z."),
-    Preset("arcade", "Arcade / Neo Geo / CPS", CompressionFormat.SEVEN_ZIP,
-           {"archive_type": "zip", "level": 9},
-           note="Covers ES-DE's arcade, neogeo and cps folders. Romsets stay ZIP."),
+           {"level": 18, "comp_mode": "auto"}, note="Needs your own prod.keys."),
+    Preset("snes", "SNES", _ARCHIVE, _7Z),
+    Preset("megadrive", "Mega Drive", _ARCHIVE, _7Z),
+    Preset("gba", "Game Boy Advance", _ARCHIVE, _7Z),
+    Preset("gb", "Game Boy", _ARCHIVE, _7Z),
+    Preset("gbc", "Game Boy Color", _ARCHIVE, _7Z),
+    Preset("mastersystem", "Master System", _ARCHIVE, _7Z),
+    Preset("gamegear", "Game Gear", _ARCHIVE, _7Z),
+    Preset("sega32x", "Sega 32X", _ARCHIVE, _7Z),
+    Preset("pcengine", "PC Engine / TG-16", _ARCHIVE, _7Z,
+           note="For HuCard games. CD games go in pcenginecd and become CHD."),
+    Preset("sg-1000", "SG-1000", _ARCHIVE, _7Z),
+    Preset("fbneo", "Arcade (FBNeo)", _ARCHIVE, _ZIP, note="FBNeo can't open a 7z."),
+    Preset("mame", "Arcade (MAME)", _ARCHIVE, _ZIP, note="MAME can't open a 7z."),
+    Preset("arcade", "Arcade / Neo Geo / CPS", _ARCHIVE, _ZIP,
+           note="For ES-DE's arcade, neogeo and cps folders. These cores can't open a 7z."),
 )
 
 
 class PresetTable:
-    """The platform table, with the built-in values kept for comparison.
-
-    A copy of the defaults is held so the Settings page can show which rows have
-    been changed and put any of them back, which matters here because several of
-    the defaults exist to work around a specific emulator and are easy to break
-    by accident.
-    """
+    """The presets in use, next to the built-in ones so any of them can be reset."""
 
     def __init__(self, presets: tuple[Preset, ...] = _BUILT_IN) -> None:
-        self._defaults = {p.platform: p for p in presets}
+        self._defaults = {p.platform: p.copy() for p in presets}
         self._current = {p.platform: p.copy() for p in presets}
 
     def __iter__(self) -> Iterator[Preset]:
@@ -162,8 +113,7 @@ class PresetTable:
         if preset is None:
             return
         if preset.format != fmt:
-            # The options belong to the old format's tool and mean nothing to
-            # the new one, so they go rather than being silently misapplied.
+            # They belong to the old format's tool.
             preset.options = {}
         preset.format = fmt
 
@@ -179,7 +129,7 @@ class PresetTable:
             self._current[platform] = self._defaults[platform].copy()
 
     def overrides(self) -> dict[str, dict]:
-        """Only what differs from the built-in table, for persisting."""
+        """The changed presets, for saving."""
         changed: dict[str, dict] = {}
         for platform, preset in self._current.items():
             if self.is_modified(platform):
@@ -190,7 +140,7 @@ class PresetTable:
         return changed
 
     def apply_overrides(self, stored: dict[str, dict]) -> None:
-        """Load saved edits. Anything unreadable is ignored, not fatal."""
+        """Load saved changes and ignore any that can't be read."""
         for platform, entry in (stored or {}).items():
             preset = self._current.get(platform)
             if preset is None or not isinstance(entry, dict):
@@ -204,13 +154,10 @@ class PresetTable:
                 preset.options = copy.deepcopy(options)
 
 
-# The table the app runs on. A module-level instance because auto-detection is
-# called from places that have no reason to be handed a settings object; every
-# function that reads it also accepts one explicitly, so tests never touch this.
+# The table the app uses. Tests pass their own.
 PRESETS = PresetTable()
 
 
-# Platform guess from the extension alone.
 EXT_TO_PLATFORM: dict[str, str] = {
     ".cue": "psx", ".bin": "psx", ".img": "psx", ".chd": "psx",
     ".iso": "ps2",  # refined below from the folder it sits in
@@ -231,25 +178,12 @@ EXT_TO_PLATFORM: dict[str, str] = {
     ".wud": "wiiu", ".wux": "wiiu", ".wua": "wiiu",
 }
 
-# An uncompressed .z64 is the most compatible form and the emulators that
-# matter read nothing smaller, so this is a decision rather than a gap.
+# Emulators read .z64 directly.
 SKIP_EXTENSIONS = {".n64", ".v64", ".z64"}
 SKIP_PLATFORMS = {"windows", "steam"}
 
-# Which folder an ambiguous .iso is treated as when nothing else says.
-_ISO_FALLBACK = "ps2"
-
-# Extensions that name a container rather than a system. A `.cue`/`.bin`
-# pair is how a disc is dumped for PlayStation, Saturn, Sega CD, PC Engine
-# CD, Neo Geo CD, 3DO and PC-FX alike; `.chd` is the compressed form of any
-# of them; a `.zip` is an arcade romset or a zipped cartridge; a `.7z` is a
-# cartridge archive or a wrapped disc. For these the folder the file sits in
-# is the only thing that says which system it is, and the entry in
-# EXT_TO_PLATFORM is only the guess for a file that is not in one.
-#
-# `.bin` matters most here: it is the standard Mega Drive cartridge
-# extension as well as a CD track, so without this a cartridge in
-# `ROMs/megadrive` was queued as a disc and handed to `chdman createcd`.
+# Extensions that don't say which console a file is for. `.bin` can be a CD track or a Mega
+# Drive cartridge, for example.
 _FOLDER_WINS = {".iso", ".cue", ".bin", ".img", ".chd", ".gdi", ".zip", ".7z"}
 
 
@@ -262,8 +196,13 @@ class DetectResult:
     skip_reason: str = ""
 
 
+def platform_label(platform: str) -> str:
+    """The console's name, such as PlayStation for `psx`."""
+    preset = PRESETS.get(platform)
+    return preset.label if preset is not None else PLATFORM_LABELS.get(platform, platform)
+
+
 def _format_that_reverses(extension: str) -> CompressionFormat | None:
-    """The format that treats this extension as its own finished output."""
     for info in FORMAT_CATALOG:
         if extension in info.reverse_on:
             return info.format
@@ -271,10 +210,8 @@ def _format_that_reverses(extension: str) -> CompressionFormat | None:
 
 
 def _unknown_folder_under_roms(path: Path) -> bool:
-    """A system folder the table does not know, sitting directly under ROMs.
-
-    Guessing a platform from the extension filed `ROMs/nes` as FBNeo and
-    `ROMs/xbox` as PS2. An unknown folder under ROMs has no platform.
+    """True for a folder like `ROMs/xbox` that the app doesn't know. Guessing from the
+    extension would file those games under the wrong console.
     """
     parent = path.parent.name.casefold()
     if not parent or parent in FOLDER_TO_PLATFORM:
@@ -283,7 +220,7 @@ def _unknown_folder_under_roms(path: Path) -> bool:
 
 
 def _iso_words(path: Path) -> str:
-    """`Wii ISOs/Game.iso` is Wii. The folder name is not exactly `wii`."""
+    """Words in the folder names, so `Wii ISOs/Game.iso` counts as Wii."""
     for part in path.parts:
         lowered = part.casefold()
         if re.search(r"\bwii\s*u\b", lowered):
@@ -295,12 +232,7 @@ def _iso_words(path: Path) -> str:
 
 
 def _platform_for_container(path: Path, extension: str) -> str:
-    """The platform of a file whose extension names a container, not a system.
-
-    The ES-DE folder wins. Failing that an `.iso` gets the old word search,
-    because `Wii ISOs/Game.iso` is a common enough layout to be worth
-    reading; everything else falls back to the extension's own guess.
-    """
+    """Platform from the folder, or a guess from the extension."""
     folder = platform_from_path(path)
     if folder:
         return folder
@@ -320,7 +252,7 @@ def detect_platform_format(path: Path, presets: PresetTable | None = None) -> De
     if extension in SKIP_EXTENSIONS:
         return DetectResult(
             None, "n64", {}, skip=True,
-            skip_reason="N64 is left uncompressed; .z64 is the most compatible form")
+            skip_reason="N64 games stay as they are, because emulators read .z64 directly")
 
     if extension in _FOLDER_WINS:
         platform = _platform_for_container(path, extension)
@@ -333,21 +265,15 @@ def detect_platform_format(path: Path, presets: PresetTable | None = None) -> De
 
     already = _format_that_reverses(extension)
     if already is not None and (preset is None or preset.format is not already):
-        # The file is already somebody's compressed container, and it is not
-        # this platform's. The PSP preset is CHD, so a `.cso` was queued as a
-        # compress and handed to `chdman createdvd`, which wraps the
-        # already-compressed bytes in a raw DVD image instead of converting
-        # anything. A file in a finished container is a request to get the
-        # original back, whatever the platform would have picked for a fresh
-        # dump; `natural_mode` then reads it as a decompress.
+        # Already compressed, but not in this platform's format. A `.cso` can't go to
+        # chdman, so offer to open it instead.
         return DetectResult(already, platform, {})
 
     if preset is not None:
-        # A copy: the row that receives these will edit its own options.
         return DetectResult(preset.format, platform, copy.deepcopy(preset.options))
 
     info = detect_format(path)
     if info:
         return DetectResult(info.format, None, {})
     return DetectResult(None, None, {}, skip=True,
-                        skip_reason="no format handles this extension")
+                        skip_reason="the app can't convert this kind of file")

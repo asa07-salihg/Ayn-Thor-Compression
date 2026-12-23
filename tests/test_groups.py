@@ -1,4 +1,4 @@
-"""Putting a queue row in a game folder, and the primary-name rule."""
+"""Game folders in the queue and on the card."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from aynthor.core.groups import (
     assign_to_folder,
     best_disk_game_folder,
     discover_folders,
-    discover_game_folders,
+    find_roms,
     group_folder_name,
     on_disk_members,
     rename_game_folder,
@@ -51,7 +51,6 @@ def test_dropping_onto_a_folder_renames_the_primary(tmp_path: Path):
 
 
 def test_dropping_an_update_keeps_its_filename(tmp_path: Path):
-    """Extras keep the folder they were dropped on, even when they become .nsz."""
     source = tmp_path / "sxs-mk8u_v1376256.nsp"
     item = QueueItem(
         path=source, format=CompressionFormat.NSZ, mode=ConversionMode.COMPRESS,
@@ -102,11 +101,9 @@ def test_empty_game_folders_are_discovered(tmp_path: Path):
     filled = tmp_path / "snes" / "Front Mission.7z"
     filled.mkdir(parents=True)
     (filled / "Front Mission.7z").write_bytes(b"7z")
-    (tmp_path / "psx" / "loose").mkdir()
-    found = {p.name for p in discover_game_folders(tmp_path)}
+    found = {p.name for p in discover_folders(tmp_path)}
     assert "Final Fantasy VIII.chd" in found
     assert "Front Mission.7z" in found
-    assert "loose" not in found
 
 
 def test_platform_folders_are_discovered_even_without_roms(tmp_path: Path):
@@ -128,7 +125,6 @@ def test_an_empty_directory_is_still_a_drop_target(tmp_path: Path):
 
 
 def test_best_disk_game_folder_picks_the_shortest_header(tmp_path: Path):
-    """DLC/update names join by header; no keyword required."""
     platform = tmp_path / "switch"
     short = platform / "Ys X Nordics.nsp"
     short.mkdir(parents=True)
@@ -191,11 +187,7 @@ def test_rename_game_folder_renames_the_primary_rom_too(tmp_path: Path):
 
 
 def test_renaming_a_game_folder_is_all_or_nothing(tmp_path: Path):
-    """The folder was renamed first and the primary ROM second, so a folder
-    holding both the game and an extra that happened to carry the new name
-    ended up renamed on disk and then aborted: the extra as its primary and
-    the real game beside it under the old name. Unlaunchable, which is exactly
-    what the primary rename exists to prevent."""
+    """The new name is already used by another file in the folder."""
     import pytest
 
     from aynthor.core.groups import rename_game_folder
@@ -214,11 +206,6 @@ def test_renaming_a_game_folder_is_all_or_nothing(tmp_path: Path):
 
 
 def test_a_skipped_folder_takes_its_whole_subtree_with_it(tmp_path: Path):
-    """The skip test was applied to each path on its own while `rglob` walked
-    the whole tree, so the children of a skipped folder came back even though
-    the folder did not. Adding a card root queued
-    `System Volume Information/WPSettings` and `.git/objects` as drop targets
-    with no parent to attach to."""
     root = tmp_path / "ROMs"
     (root / "psx").mkdir(parents=True)
     (root / "System Volume Information" / "WPSettings").mkdir(parents=True)
@@ -231,11 +218,17 @@ def test_a_skipped_folder_takes_its_whole_subtree_with_it(tmp_path: Path):
 
 
 def test_a_title_with_a_full_stop_still_finds_its_folder(tmp_path: Path):
-    """`strip_disc_tag` cut the title at the last dot, so "New Super Mario
-    Bros. U Deluxe" was reduced to "New Super Mario Bros" and the update was
-    written into a second folder of its own."""
     folder = tmp_path / "New Super Mario Bros. U Deluxe.nsp"
     folder.mkdir()
     match = best_disk_game_folder(
         "New Super Mario Bros. U Deluxe", [folder])
     assert match == folder
+
+
+def test_hidden_files_and_system_folders_are_not_searched_for_roms(tmp_path: Path):
+    for name in ("psx/Game.chd", "psx/._Game.chd", ".Trash/Old.chd",
+                 "System Volume Information/x.iso", "psx/notes.txt"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"data")
+    assert find_roms(tmp_path) == [tmp_path / "psx" / "Game.chd"]

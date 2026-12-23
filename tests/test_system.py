@@ -1,10 +1,5 @@
-"""Running an external tool and reading its output back.
-
-The interesting part is the reading. chdman, DolphinTool and maxcso all redraw
-their progress with a carriage return and send no newline until the very end,
-so anything line-buffered delivers the whole run as one line after the fact and
-the progress bar never moves. These run real subprocesses and check that each
-update arrives while the process is still going.
+"""Running a tool and reading its progress while it runs. Tools redraw a line with \\r and only
+send \\ at the end.
 """
 
 from __future__ import annotations
@@ -15,14 +10,13 @@ from aynthor.core.system import run_tool
 
 
 def python_writing(script: str) -> list[str]:
-    """Run a snippet of Python as a tool and collect the lines it produced."""
+    """Run some Python as a tool and collect its lines."""
     seen: list[str] = []
     run_tool(sys.executable, ["-c", script], on_output=seen.append)
     return seen
 
 
 def test_carriage_returns_are_separate_updates():
-    """This is what makes a progress bar move rather than jump to 100."""
     lines = python_writing(
         "import sys\n"
         "for pct in (10, 55, 99):\n"
@@ -63,7 +57,7 @@ def test_the_exit_code_comes_back():
 
 
 def test_bytes_that_are_not_utf8_do_not_crash_the_run():
-    """A tool printing a filename in the system code page must not kill a batch."""
+    """Some tools print file names in the system's code page."""
     result = run_tool(
         sys.executable,
         ["-c", "import sys; sys.stdout.buffer.write(b'caf\\xe9 done\\n')"],
@@ -74,8 +68,6 @@ def test_bytes_that_are_not_utf8_do_not_crash_the_run():
 
 
 def test_a_split_multibyte_character_is_reassembled():
-    """Chunk boundaries fall wherever they fall; a decoder that is not
-    incremental turns a split character into two replacement marks."""
     script = (
         "import sys, time\n"
         "data = 'ü' * 20000 + '\\n'\n"

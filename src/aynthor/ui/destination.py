@@ -1,14 +1,7 @@
-"""Choosing where finished games go: a handheld on USB, a folder, or nowhere new.
+"""Choose where finished games go: a handheld on USB, a folder, or next to the originals.
 
-A handheld plugged in over USB has no drive letter, so the ordinary folder
-picker cannot reach it; Windows shows it under This PC and nothing else can.
-This dialog lists what is plugged in, the way Explorer does, and lets the user
-pick its SD card or its internal storage. The ROMs folder at the top of that
-storage is found by name.
-
-Talking to USB takes a moment, so it happens on a worker thread and the dialog
-says what it is doing. The scan and the folder listing are passed in, which
-is how the tests run this dialog without a device.
+USB can be slow, so devices are read on another thread. `scanner` and `lister` can be
+replaced, which the tests do.
 """
 
 from __future__ import annotations
@@ -23,7 +16,6 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
     QDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -31,6 +23,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QStyle,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -50,9 +43,9 @@ from aynthor.core.device import (
 )
 from aynthor.core.esde import resolve_roms_root, usable_pc_folder
 from aynthor.core.settings import FormatSettings
-from aynthor.ui import icons, theme
+from aynthor.core.text import human_size
+from aynthor.ui import theme
 from aynthor.ui.folder_dialog import pick_folder
-from aynthor.ui.queue_view import human_size
 
 Scanner = Callable[[], list[FoundDevice]]
 FolderLister = Callable[[DeviceTarget, PurePosixPath], list[str]]
@@ -70,9 +63,15 @@ class Choice:
     device: DeviceTarget | None = None
     folder: str = ""
 
+    @property
+    def complete(self) -> bool:
+        """False if the device or the folder still has to be picked."""
+        if self.where is Where.DEVICE:
+            return self.device is not None
+        return self.where is Where.BESIDE or bool(self.folder)
+
     def apply_to(self, settings: FormatSettings) -> None:
-        """A device and a ROMs folder are alternatives; setting one clears the
-        other, so there is never a question of which one wins."""
+        """A device and a ROMs folder exclude each other."""
         settings.device = self.device if self.where is Where.DEVICE else None
         settings.esde_root = self.folder if self.where is Where.FOLDER else ""
 
@@ -87,7 +86,7 @@ class Choice:
 
 
 def describe(settings: FormatSettings) -> str:
-    """One line for the bottom bar and the settings page."""
+    """The destination in one line, for the bottom bar and the settings."""
     if settings.device is not None:
         return f"Sending to {settings.device.label}"
     folder = usable_pc_folder(settings.esde_root)
@@ -98,9 +97,6 @@ def describe(settings: FormatSettings) -> str:
     return "Saving next to the original files"
 
 
-# --------------------------------------------------------------- USB work
-
-
 def scan_devices() -> list[FoundDevice]:
     if not available():
         return []
@@ -109,7 +105,7 @@ def scan_devices() -> list[FoundDevice]:
 
 
 def list_folders(target: DeviceTarget, path: PurePosixPath) -> list[str]:
-    """Folder names under `path`, which is relative to the storage's top."""
+    """Folder names below `path` on the device."""
     with com_thread() as runtime, open_target(
             DeviceTarget(target.device_id, target.device_name, target.storage, "."),
             runtime) as fs:
@@ -132,12 +128,10 @@ class _Worker(QObject):
 
 
 class _Handoff(QObject):
-    """A signal that lives on the window's thread.
+    """Passes the result to the window's own thread.
 
-    Connecting the worker's result straight to a plain function runs that
-    function on the worker. Filling the folder tree from there corrupts it,
-    and the ROMs row the user then clicks has no path, so Use this folder
-    does nothing.
+    A signal connected to a plain function runs it on the worker thread, where Qt widgets
+    must not be touched.
     """
 
     result = Signal(object)
@@ -145,7 +139,7 @@ class _Handoff(QObject):
 
 
 class _Background:
-    """Run one call on a thread and deliver its result on the window's."""
+    """Run one call on another thread."""
 
     def __init__(self, parent: QObject) -> None:
         self._parent = parent
@@ -180,51 +174,32 @@ class _Background:
             thread.wait(5000)
 
 
-# ----------------------------------------------------------- the picker
-
-
 class _StorageRow(QWidget):
-    """One storage of one device: name, how full it is, and its ROMs folder."""
+    """One storage of a device, with its free space."""
 
     def __init__(self, device: FoundDevice, storage: FoundStorage) -> None:
         super().__init__()
-        row = QHBoxLayout(self)
-        row.setContentsMargins(10, 8, 10, 8)
-        row.setSpacing(12)
-        badge = QLabel()
-        badge.setPixmap(icons.pixmap(
-            "sd-card" if "internal" not in storage.name.casefold() else "handheld",
-            "textSecond", 28, self.devicePixelRatioF()))
-        row.addWidget(badge, alignment=Qt.AlignmentFlag.AlignTop)
-
-        column = QVBoxLayout()
-        column.setSpacing(5)
-        title = QLabel(f"{device.name}  {BREADCRUMB}  {storage.name}")
-        title.setProperty("role", "strong")
-        column.addWidget(title)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(10, 6, 10, 8)
+        column.setSpacing(4)
+        column.addWidget(QLabel(f"{device.name} {BREADCRUMB} {storage.name}"))
         room = (f"{human_size(storage.free)} free of {human_size(storage.capacity)}"
                 if storage.capacity else "Size unknown")
-        roms = ("ROMs folder found" if storage.roms
-                else "No ROMs folder yet")
-        detail = QLabel(f"{room}   \u00b7   {roms}")
+        detail = QLabel(room if storage.roms else
+                        f"{room}. It has no ROMs folder yet, so one will be made.")
         detail.setProperty("role", "third")
-        detail.setToolTip("" if storage.roms else
-                          "A ROMs folder is made at the top of it on the first send.")
         column.addWidget(detail)
         bar = QProgressBar()
         bar.setTextVisible(False)
-        bar.setFixedHeight(4)
         used = max(0, storage.capacity - storage.free)
         bar.setRange(0, 1000)
         bar.setValue(int(used * 1000 / storage.capacity) if storage.capacity else 0)
         bar.setToolTip(f"{human_size(used)} used")
         column.addWidget(bar)
-        self.setMinimumHeight(72)
-        row.addLayout(column, stretch=1)
 
 
 class DevicePicker(QWidget):
-    """The handhelds and phones plugged in, one row per storage."""
+    """A list of the connected devices, one row per storage."""
 
     changed = Signal()
 
@@ -244,7 +219,7 @@ class DevicePicker(QWidget):
         self.list = QListWidget()
         self.list.setObjectName("deviceList")
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.list.setMinimumHeight(96)
+        self.list.setMinimumHeight(64)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.currentRowChanged.connect(lambda _r: self._selection_changed())
         layout.addWidget(self.list)
@@ -256,7 +231,6 @@ class DevicePicker(QWidget):
 
         buttons = QHBoxLayout()
         self.rescan_button = QPushButton("Look again")
-        self.rescan_button.setIcon(icons.icon("refresh"))
         self.rescan_button.clicked.connect(self.rescan)
         buttons.addWidget(self.rescan_button)
         self.folder_button = QPushButton("Use another folder on it...")
@@ -268,8 +242,6 @@ class DevicePicker(QWidget):
         if current is not None:
             self._root_override[(current.device_name, current.storage)] = current.root
         self.rescan()
-
-    # -------------------------------------------------------------- scanning
 
     def rescan(self) -> None:
         self.list.clear()
@@ -294,13 +266,13 @@ class DevicePicker(QWidget):
                 self._found.append((device, storage))
                 item = QListWidgetItem()
                 row = _StorageRow(device, storage)
-                hint = row.sizeHint().expandedTo(QSize(0, 76))
+                hint = row.sizeHint().expandedTo(QSize(0, 72))
                 item.setSizeHint(hint)
                 height += hint.height()
                 self.list.addItem(item)
                 self.list.setItemWidget(item, row)
-        # Every storage in view without scrolling; a handheld has two.
-        self.list.setFixedHeight(max(96, min(height, 3 * 80) + 2 * self.list.frameWidth() + 12))
+        # Tall enough for three storages without scrolling.
+        self.list.setFixedHeight(max(64, min(height, 3 * 74) + 2 * self.list.frameWidth() + 12))
         if self._found:
             self.status.setText(problems[0].problem if problems else "")
             self.list.setCurrentRow(self._preferred_row())
@@ -312,18 +284,21 @@ class DevicePicker(QWidget):
                 "it, and choose File transfer in the USB notification on it.")
         self._selection_changed()
 
-    def devices(self) -> list[FoundDevice]:
-        found: list[FoundDevice] = []
-        seen: set[str] = set()
-        for device, _storage in self._found:
-            if device.device_id in seen:
-                continue
-            seen.add(device.device_id)
-            found.append(device)
-        return found
+    def select_folder(self, names: tuple[str, ...]) -> bool:
+        """Select the storage of a folder picked in the folder window. False if it isn't on a
+        device in the list.
+        """
+        devices = {device.device_id: device for device, _storage in self._found}
+        target = target_from_breadcrumb(names, list(devices.values()))
+        if target is None:
+            self.status.setText("That folder isn't on a handheld in this list. Press Look again, "
+                                "or choose the storage here.")
+            return False
+        self.select_target(target)
+        return True
 
     def select_target(self, target: DeviceTarget) -> None:
-        """Show `target` and remember the folder the user picked on it."""
+        """Select `target` and keep the folder picked on it."""
         matched: tuple[FoundDevice, FoundStorage] | None = None
         for index, (device, storage) in enumerate(self._found):
             if (device.name.casefold() == target.device_name.casefold()
@@ -344,8 +319,9 @@ class DevicePicker(QWidget):
         self.changed.emit()
 
     def _preferred_row(self) -> int:
-        """The storage chosen last time; otherwise one that already has a ROMs
-        folder, the SD card before internal storage; otherwise the first."""
+        """The one from last time, or one with a ROMs folder. The SD card comes before internal
+        storage.
+        """
         if self._current is not None:
             for index, (device, storage) in enumerate(self._found):
                 if (device.name, storage.name) == (self._current.device_name,
@@ -363,8 +339,6 @@ class DevicePicker(QWidget):
         self.folder_button.setEnabled(self.target() is not None)
         self.changed.emit()
 
-    # -------------------------------------------------------------- choosing
-
     def target(self) -> DeviceTarget | None:
         index = self.list.currentRow()
         if not 0 <= index < len(self._found):
@@ -381,8 +355,7 @@ class DevicePicker(QWidget):
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.chosen is not None:
             chosen = dialog.chosen.as_posix()
             key = (target.device_name, target.storage)
-            # The storage row itself means "the ROMs folder already on it".
-            # A path of "." would send games beside ROMs instead of into it.
+            # The top row stands for the storage's own ROMs folder.
             if chosen in ("", "."):
                 self._root_override.pop(key, None)
             else:
@@ -397,7 +370,7 @@ class DevicePicker(QWidget):
 
 
 class DeviceFolderDialog(QDialog):
-    """Browse the folders of one storage on a device, one level at a time."""
+    """Pick a folder on the device. Folders are loaded when they are opened."""
 
     def __init__(self, target: DeviceTarget, lister: FolderLister,
                  parent: QWidget | None = None) -> None:
@@ -408,6 +381,7 @@ class DeviceFolderDialog(QDialog):
         self._lister = lister
         self._background = _Background(self)
         self.chosen: PurePosixPath | None = None
+        self._folder_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_DirIcon)
 
         layout = QVBoxLayout(self)
         intro = QLabel("Pick the folder ES-DE uses as its ROMs folder. The folder for "
@@ -432,7 +406,7 @@ class DeviceFolderDialog(QDialog):
 
         top = QTreeWidgetItem([target.storage])
         top.setData(0, Qt.ItemDataRole.UserRole, ".")
-        top.setIcon(0, icons.icon("sd-card"))
+        top.setIcon(0, self._folder_icon)
         self.tree.addTopLevelItem(top)
         self._placeholder(top)
         top.setExpanded(True)
@@ -450,15 +424,15 @@ class DeviceFolderDialog(QDialog):
         path = PurePosixPath(item.data(0, Qt.ItemDataRole.UserRole))
         self._background.start(
             lambda: self._lister(self.target, path),
-            lambda names, i=item, p=path: self._fill(i, p, names),
-            lambda message, i=item: i.child(0).setText(0, message))
+            lambda names: self._fill(item, path, names),
+            lambda message: item.child(0).setText(0, message))
 
     def _fill(self, item: QTreeWidgetItem, path: PurePosixPath, names: object) -> None:
         item.takeChildren()
         for name in names:  # type: ignore[attr-defined]
             child = QTreeWidgetItem([name])
             child.setData(0, Qt.ItemDataRole.UserRole, (path / name).as_posix())
-            child.setIcon(0, icons.icon("folder"))
+            child.setIcon(0, self._folder_icon)
             item.addChild(child)
             self._placeholder(child)
 
@@ -478,7 +452,7 @@ class DeviceFolderDialog(QDialog):
 
 
 class DestinationDialog(QDialog):
-    """Where finished games go. Three answers, one of them a device."""
+    """The three choices, each on its own card."""
 
     def __init__(self, settings: FormatSettings, parent: QWidget | None = None, *,
                  scanner: Scanner = scan_devices, lister: FolderLister = list_folders) -> None:
@@ -536,8 +510,7 @@ class DestinationDialog(QDialog):
         buttons.addWidget(self.ok_button)
         layout.addLayout(buttons)
 
-        # Connected last: a toggle refreshes the hint and the OK button, which
-        # do not exist until here.
+        # Connected here because `_refresh` needs the buttons above.
         self.picker.changed.connect(self._refresh)
         for radio in (self.device_radio, self.folder_radio, self.beside_radio):
             self.group.addButton(radio)
@@ -548,20 +521,21 @@ class DestinationDialog(QDialog):
         self._refresh()
 
     def _card(self, radio: QRadioButton, body: QWidget | None, hint: str) -> QWidget:
-        card = QFrame()
-        card.setProperty("role", "card")
+        card = QWidget()
         column = QVBoxLayout(card)
-        column.setContentsMargins(14, 12, 14, 12)
-        column.setSpacing(6)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(4)
         column.addWidget(radio)
+        inside = QVBoxLayout()
+        inside.setContentsMargins(24, 0, 0, 0)
+        inside.setSpacing(6)
         note = QLabel(hint)
         note.setWordWrap(True)
         note.setProperty("role", "third")
-        note.setContentsMargins(26, 0, 0, 0)
-        column.addWidget(note)
+        inside.addWidget(note)
         if body is not None:
-            body.setContentsMargins(26, 0, 0, 0)
-            column.addWidget(body)
+            inside.addWidget(body)
+        column.addLayout(inside)
         return card
 
     def _pick_folder(self) -> None:
@@ -573,22 +547,8 @@ class DestinationDialog(QDialog):
             self.folder_radio.setChecked(True)
             self._refresh()
             return
-        devices = self.picker.devices()
-        if not devices:
-            try:
-                devices = self.picker._scanner()
-            except OSError:
-                devices = []
-        target = target_from_breadcrumb(chosen.names, devices)
-        if target is None:
-            self.device_radio.setChecked(True)
-            self.hint.setText(
-                "That folder is not on a handheld this window can see. "
-                "Choose the storage in the list above.")
-            self._refresh()
-            return
-        self.picker.select_target(target)
         self.device_radio.setChecked(True)
+        self.picker.select_folder(chosen.names)
         self._refresh()
 
     def choice(self) -> Choice:
@@ -601,13 +561,10 @@ class DestinationDialog(QDialog):
     def _refresh(self) -> None:
         self.folder_label.setText(self._folder or "No folder chosen yet")
         chosen = self.choice()
-        missing = ""
-        if chosen.where is Where.DEVICE and chosen.device is None:
-            missing = "Plug in a device and choose its storage, or pick another option."
-        elif chosen.where is Where.FOLDER and not chosen.folder:
-            missing = "Choose the ROMs folder first."
-        self.hint.setText(missing)
-        self.ok_button.setEnabled(not missing)
+        missing = ("Plug in a device and choose its storage, or pick another option."
+                   if chosen.where is Where.DEVICE else "Choose the ROMs folder first.")
+        self.hint.setText("" if chosen.complete else missing)
+        self.ok_button.setEnabled(chosen.complete)
         self.picker.setEnabled(self.device_radio.isChecked())
         theme.restyle(self)
 

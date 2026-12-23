@@ -1,8 +1,4 @@
-"""Handhelds and phones on USB: find them, and send games to them.
-
-Windows only. Everything else in the app works on paths, and an MTP device has
-none; see `core.device.wpd` for how it is reached instead.
-"""
+"""Find handhelds on USB and send games to them. Windows only."""
 
 from __future__ import annotations
 
@@ -18,18 +14,16 @@ from aynthor.core.device.fs import (
     DeviceFS,
     DeviceTarget,
     Entry,
-    MemoryFS,
     SendCancelled,
     key,
 )
 
 __all__ = [
     "BREADCRUMB", "DeviceError", "DeviceFS", "DeviceTarget", "Entry", "FoundDevice", "FoundStorage",
-    "MemoryFS", "SendCancelled", "available", "com_thread", "open_target", "scan",
+    "SendCancelled", "available", "com_thread", "open_target", "scan",
     "target_from_breadcrumb",
 ]
 
-# The folder ES-DE looks in, at the top of a storage.
 ROMS_FOLDER = "ROMs"
 
 
@@ -39,7 +33,7 @@ def available() -> bool:
 
 @contextmanager
 def com_thread() -> Iterator[Runtime]:
-    """COM for the calling thread, for as long as the block runs."""
+    """Use COM on this thread inside the `with` block."""
     from aynthor.core.device.com import Ole32
 
     runtime = Ole32()
@@ -72,13 +66,13 @@ class FoundDevice:
 
 def target_from_breadcrumb(names: tuple[str, ...] | list[str],
                            devices: list[FoundDevice]) -> DeviceTarget | None:
-    """The device folder a This PC selection names.
+    """Turn a folder picked under This PC into a target.
 
-    `("AYN Thor", "disk", "ROMs")` is that device's SD card, rooted at ROMs.
-    `("AYN Thor", "disk")` uses the ROMs folder already on that storage.
-    `("AYN Thor",)` uses the storage that already has a ROMs folder, the SD
-    card before internal storage. A folder under ROMs still roots at ROMs,
-    so games go into the console folders inside it.
+        ("AYN Thor", "disk", "ROMs")   that folder
+        ("AYN Thor", "disk")           the ROMs folder on that storage
+        ("AYN Thor",)                  the storage with a ROMs folder, SD card first
+
+    A folder inside ROMs still means ROMs.
     """
     parts = [name for name in names if name]
     if not parts:
@@ -110,7 +104,7 @@ def _preferred_storage(storages: tuple[FoundStorage, ...]) -> FoundStorage | Non
     if with_roms:
         return with_roms[0]
     outside = [item for item in storages if external(item)]
-    return (outside or list(storages) or [None])[0]
+    return next(iter(outside or storages), None)
 
 
 def _root_under_storage(rest: list[str], known_roms: str | None) -> str:
@@ -123,10 +117,11 @@ def _root_under_storage(rest: list[str], known_roms: str | None) -> str:
 
 
 def scan(runtime: Runtime) -> list[FoundDevice]:
-    """Every device Windows can see, its storages, and whether each already
-    has a ROMs folder. A device that cannot be opened is listed with the
-    reason, because "unlock it" is the most common fix and the user needs to
-    see it."""
+    """All connected devices and their storages.
+
+    One that can't be opened is listed with the reason, because usually it only has to be
+    unlocked.
+    """
     from aynthor.core.device.wpd import WpdDevice, WpdStorage, list_devices
 
     found: list[FoundDevice] = []
@@ -155,7 +150,7 @@ def not_connected(target: DeviceTarget) -> DeviceError:
 
 @contextmanager
 def open_target(target: DeviceTarget, runtime: Runtime) -> Iterator[DeviceFS]:
-    """The folder the user picked on the device, ready to send to."""
+    """Open the target folder on the device."""
     from aynthor.core.device.wpd import (
         WpdDevice,
         WpdStorage,

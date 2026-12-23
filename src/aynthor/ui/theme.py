@@ -1,28 +1,9 @@
-"""Windows 11 styling: system accent, system light/dark, Fluent surfaces.
+"""Colours and style of the window, after Windows 11.
 
-This is a Windows utility, and it should look like one rather than like a
-web page rendered in Qt. That means three things Qt will not do on its own:
+The accent colour and light or dark mode come from Windows. Everything has a fallback, so
+the app also runs on Linux.
 
-* Take the accent colour from the system. Windows stores an eight-entry
-  accent palette in the registry, and Fluent uses a different entry for
-  light and dark themes, because the one that reads well on white is
-  unreadable on near-black. Both are read here, and the text colour on top
-  of each is chosen by luminance rather than assumed.
-* Follow the system light/dark setting, and change with it, unless the user
-  has picked one explicitly.
-* Use Fluent's surface layers and radii. Fluent is not flat: a page sits on
-  one fill, cards sit on a lighter one, and controls on a lighter one
-  still, separated by hairlines rather than shadows. Radii are 4 for
-  controls and 8 for cards, and getting that wrong is what makes a Qt app
-  look like a Qt app.
-
-Everything falls back to sensible constants off Windows, so the interface
-is still usable when developing on Linux.
-
-Fluent colour roles and layering:
 https://learn.microsoft.com/windows/apps/design/style/color
-Accent palette layout in the registry:
-HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent
 """
 
 from __future__ import annotations
@@ -43,9 +24,9 @@ class Mode(str, Enum):
     DARK = "dark"
 
 
-# Windows 11's own defaults, used when the registry cannot be read.
-_DEFAULT_ACCENT_LIGHT = "#005fb8"   # AccentDark1: readable on white
-_DEFAULT_ACCENT_DARK = "#60cdff"    # AccentLight2: readable on near-black
+# The orange of the app icon.
+_ACCENT_LIGHT = "#c04812"
+_ACCENT_DARK = "#d9541b"
 
 
 def _relative_luminance(color: QColor) -> float:
@@ -59,39 +40,8 @@ def _relative_luminance(color: QColor) -> float:
 
 
 def _text_on(color: str) -> str:
-    """Black or white, whichever is readable on this accent."""
+    """Black or white, whichever is easier to read on `accent`."""
     return "#000000" if _relative_luminance(QColor(color)) > 0.45 else "#ffffff"
-
-
-def system_accents() -> tuple[str, str]:
-    """(accent for light theme, accent for dark theme) from the system.
-
-    The palette is eight RGBA entries, lightest first:
-        light3, light2, light1, accent, dark1, dark2, dark3, black
-    Windows uses dark1 on light backgrounds and light2 on dark ones.
-    """
-    if sys.platform != "win32":
-        return _DEFAULT_ACCENT_LIGHT, _DEFAULT_ACCENT_DARK
-    try:
-        import winreg
-
-        key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
-        )
-        with key:
-            palette, _ = winreg.QueryValueEx(key, "AccentPalette")
-        if len(palette) < 32:
-            raise ValueError("accent palette too short")
-
-        def entry(index: int) -> str:
-            offset = index * 4
-            r, g, b = palette[offset], palette[offset + 1], palette[offset + 2]
-            return f"#{r:02x}{g:02x}{b:02x}"
-
-        return entry(4), entry(1)
-    except (OSError, ValueError, ImportError):
-        return _DEFAULT_ACCENT_LIGHT, _DEFAULT_ACCENT_DARK
 
 
 def system_prefers_dark() -> bool:
@@ -111,7 +61,6 @@ def system_prefers_dark() -> bool:
         return True
 
 
-# Fluent's solid fills. Layered, not flat: page, then card, then control.
 _LIGHT = {
     "page":        "#f3f3f3",
     "card":        "#ffffff",
@@ -129,7 +78,6 @@ _LIGHT = {
     "ok":          "#0f7b0f",
     "warn":        "#9d5d00",
     "error":       "#c42b1c",
-    "dropIdle":    "#c9c9c9",
 }
 
 _DARK = {
@@ -149,26 +97,20 @@ _DARK = {
     "ok":          "#6ccb5f",
     "warn":        "#fce100",
     "error":       "#ff99a4",
-    "dropIdle":    "#4a4a4a",
 }
 
 FONT = '"Segoe UI Variable Text", "Segoe UI", "Inter", "DejaVu Sans", sans-serif'
-DISPLAY_FONT = '"Segoe UI Variable Display", "Segoe UI Semibold", "Segoe UI", sans-serif'
 MONO = '"Cascadia Mono", "Consolas", "DejaVu Sans Mono", monospace'
 
-# Fluent: 4 on controls, 8 on cards and dialogs. Nested corners get the
-# difference, not the same value.
 RADIUS_CONTROL = 4
-RADIUS_CARD = 8
+RADIUS_CARD = 4
 
 _tokens: dict[str, str] = dict(_DARK)
 _is_dark = True
 
 
 def token(name: str) -> str:
-    """A colour by name. Unknown names raise rather than returning a default:
-    a widget silently painted the wrong colour is harder to notice than a
-    crash, and `tests/test_theme_tokens.py` checks every call site."""
+    """A colour by name. Raises for a name that doesn't exist."""
     try:
         return _tokens[name]
     except KeyError:
@@ -181,67 +123,32 @@ def color(name: str) -> QColor:
     return QColor(token(name))
 
 
-def is_dark() -> bool:
-    return _is_dark
-
-
 _QSS = """
-* {{ font-family: {font}; font-size: 16px; }}
+* {{ font-family: {font}; font-size: 14px; }}
 QWidget {{ color: {text}; }}
 QMainWindow, QDialog {{ background: {page}; }}
 
-QLabel[role="title"] {{ font-family: {display}; font-size: 22px; font-weight: 600; }}
-QLabel[role="subtitle"] {{ font-size: 13px; color: {textSecond}; }}
+QLabel[role="title"] {{ font-size: 18px; font-weight: 600; }}
 QLabel[role="second"] {{ color: {textSecond}; }}
-QLabel[role="third"] {{ color: {textThird}; font-size: 13px; }}
+QLabel[role="strong"] {{ font-weight: 600; }}
+QLabel[role="third"] {{ color: {textThird}; font-size: 12px; }}
 QLabel[role="warn"] {{ color: {warn}; }}
-QLabel[role="drop"] {{ font-size: 17px; color: {textSecond}; }}
-QLabel[role="hero"] {{ font-family: {display}; font-size: 24px; font-weight: 600; }}
-QLabel[role="step"] {{
-    background: {subtleHover}; color: {text}; border-radius: 11px;
-    font-size: 13px; font-weight: 600; }}
-/* The per-format panels set this by object name, from before roles existed. */
-QLabel#hintLabel {{ color: {textSecond}; font-size: 13px; }}
+QLabel#hintLabel {{ color: {textSecond}; font-size: 12px; }}
 
-/* ---- cards ------------------------------------------------------------ */
+/* frames */
 QFrame[role="card"] {{
-    background: {card};
-    border: 1px solid {stroke};
-    border-radius: {rCard}px;
-}}
-QFrame[role="dropzone"] {{
-    background: {cardAlt};
-    border: 1px dashed {dropIdle};
-    border-radius: {rCard}px;
-}}
-QFrame[role="dropzone"][active="true"] {{
-    border: 1px dashed {accent};
-    background: {controlHover};
-}}
-QFrame[role="dropzone"][compact="true"] {{
-    background: transparent; border: none;
-}}
-QFrame[role="dropzone"][compact="true"][active="true"] {{
-    background: {controlHover}; border: 1px dashed {accent};
-}}
-QLabel[role="tag"] {{
-    background: {card}; border: 1px solid {stroke}; border-radius: 9px;
-    color: {textSecond}; font-size: 12px; font-weight: 600; padding: 2px 10px;
-}}
-QLabel[role="tag"][accent="true"] {{ border-color: {accent}; color: {accent}; }}
-QFrame[role="bar"] {{
-    background: {card};
-    border-top: 1px solid {stroke};
-}}
+    background: {card}; border: 1px solid {stroke}; border-radius: {rCard}px; }}
+QFrame[role="bar"] {{ background: {page}; border-top: 1px solid {stroke}; }}
+QFrame[role="toolbar"] {{ background: {page}; border-bottom: 1px solid {stroke}; }}
 
-/* ---- buttons ---------------------------------------------------------- */
+/* buttons */
 QPushButton {{
     background: {control};
     border: 1px solid {stroke};
     border-bottom: 1px solid {strokeStrong};
     border-radius: {rControl}px;
-    padding: 6px 16px;
-    min-height: 24px;
+    padding: 4px 14px;
+    min-height: 22px;
 }}
 QPushButton:hover {{ background: {controlHover}; }}
 QPushButton:pressed {{ background: {controlPress}; color: {textSecond};
@@ -252,7 +159,7 @@ QPushButton:disabled {{ background: {cardAlt}; color: {textThird};
 QPushButton[accent="true"] {{
     background: {accent}; border: 1px solid {accent};
     border-bottom: 1px solid {accentDeep};
-    color: {accentText}; font-weight: 600; padding: 5px 22px;
+    color: {accentText}; padding: 4px 20px;
 }}
 QPushButton[accent="true"]:hover {{ background: {accentHover}; border-color: {accentHover}; }}
 QPushButton[accent="true"]:pressed {{ background: {accentPress}; border-color: {accentPress}; }}
@@ -261,19 +168,16 @@ QPushButton[accent="true"]:disabled {{ background: {cardAlt}; border-color: {div
 
 QPushButton[subtle="true"] {{
     background: transparent; border: 1px solid transparent;
-    color: {text}; padding: 5px 11px;
+    color: {text}; padding: 4px 9px;
 }}
 QPushButton[subtle="true"]:hover {{ background: {subtleHover}; }}
 QPushButton[subtle="true"]:pressed {{ background: {controlPress}; color: {textSecond}; }}
 
-QPushButton[pill="true"] {{
-    background: {cardAlt}; border: 1px solid {stroke}; border-radius: 15px;
-    color: {text}; padding: 4px 14px 4px 10px;
-}}
-QPushButton[pill="true"]:hover {{ background: {subtleHover}; border-color: {accent}; }}
-QPushButton[pill="true"][device="true"] {{ border-color: {accent}; }}
+QPushButton[subtle="true"]:checked {{ background: {subtleHover}; }}
+QPushButton[subtle="true"]:disabled {{ background: transparent; color: {textThird}; }}
+QPushButton::menu-indicator {{ image: none; width: 0; }}
 
-/* ---- inputs ----------------------------------------------------------- */
+/* inputs */
 QLineEdit, QComboBox, QSpinBox {{
     background: {control};
     border: 1px solid {stroke};
@@ -316,7 +220,7 @@ QRadioButton::indicator:checked {{
     border-radius: 8px; background: {control}; }}
 QRadioButton:disabled {{ color: {textThird}; }}
 
-/* ---- table ------------------------------------------------------------ */
+/* table */
 QTableView {{
     background: {card};
     alternate-background-color: {cardAlt};
@@ -335,45 +239,44 @@ QTreeView {{
     selection-background-color: {subtleHover};
     selection-color: {text};
 }}
-QTreeView::item {{ padding: 6px 8px; border: none;
-                   border-bottom: 1px solid {divider}; min-height: 26px; }}
+QTreeView::item {{ padding: 3px 8px; border: none;
+                   border-bottom: 1px solid {divider}; min-height: 23px; }}
 QTreeView::item:selected {{ background: {subtleHover}; color: {text}; }}
 QHeaderView {{ background: {card}; }}
 QHeaderView::section {{
-    background: {card}; color: {textSecond}; font-size: 13px;
+    background: {card}; color: {textSecond}; font-size: 12px;
     border: none; border-bottom: 1px solid {stroke};
-    padding: 7px 10px; }}
+    padding: 5px 10px; }}
 QTableCornerButton::section {{ background: {card}; border: none;
                                border-bottom: 1px solid {stroke}; }}
 
-/* ---- lists (settings categories) -------------------------------------- */
+/* lists (settings categories) */
 QListWidget {{ background: transparent; border: none; outline: none; }}
-QListWidget::item {{ padding: 8px 12px; border-radius: {rControl}px;
+QListWidget::item {{ padding: 6px 10px; border-radius: {rControl}px;
                      color: {text}; margin: 1px 0; }}
 QListWidget::item:hover {{ background: {subtleHover}; }}
-QListWidget::item:selected {{ background: {subtleHover}; color: {text};
-                              border-left: 3px solid {accent}; padding-left: 9px; }}
+QListWidget::item:selected {{ background: {subtleHover}; color: {text}; }}
 QListWidget::item:disabled {{ color: {textThird}; }}
 
-/* ---- log -------------------------------------------------------------- */
+/* log */
 QPlainTextEdit#log {{
     background: {cardAlt}; border: none; border-top: 1px solid {stroke};
-    font-family: {mono}; font-size: 13px; color: {textSecond}; padding: 6px 10px; }}
+    font-family: {mono}; font-size: 12px; color: {textSecond}; padding: 6px 10px; }}
 
-/* ---- progress --------------------------------------------------------- */
+/* progress */
 QProgressBar {{ border: none; border-radius: 2px; background: {subtleHover};
                 max-height: 4px; min-height: 4px; text-align: center;
                 color: transparent; }}
 QProgressBar::chunk {{ background: {accent}; border-radius: 2px; }}
 
-/* ---- menus ------------------------------------------------------------ */
+/* menus */
 QMenu {{ background: {card}; border: 1px solid {stroke};
          border-radius: {rCard}px; padding: 4px; }}
 QMenu::item {{ padding: 7px 28px 7px 14px; border-radius: {rControl}px; }}
 QMenu::item:selected {{ background: {subtleHover}; }}
 QMenu::separator {{ height: 1px; background: {divider}; margin: 4px 8px; }}
 
-/* ---- scrollbars ------------------------------------------------------- */
+/* scrollbars */
 QScrollBar:vertical {{ background: transparent; width: 12px; margin: 2px; }}
 QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 2px; }}
 QScrollBar::handle {{ background: {strokeStrong}; border-radius: 3px; }}
@@ -401,8 +304,6 @@ def _shift(hex_color: str, amount: int) -> str:
 
 
 def _accent_tokens(accent: str, dark: bool) -> dict[str, str]:
-    # Fluent's accent button gets lighter on hover and darker when pressed, in
-    # both themes; the direction of "lighter" is what flips.
     return {
         "accent": accent,
         "accentText": _text_on(accent),
@@ -412,14 +313,13 @@ def _accent_tokens(accent: str, dark: bool) -> dict[str, str]:
     }
 
 
-# Until a theme is applied, Windows' own default accent stands in, so a widget
-# built first (an icon tinted in the accent colour) does not raise.
-_tokens.update(_accent_tokens(_DEFAULT_ACCENT_DARK, True))
+# For icons that are drawn before a theme is set.
+_tokens.update(_accent_tokens(_ACCENT_DARK, True))
 
 
 def build_stylesheet(tokens: dict[str, str]) -> str:
     return _QSS.format(
-        font=FONT, display=DISPLAY_FONT, mono=MONO,
+        font=FONT, mono=MONO,
         rControl=RADIUS_CONTROL, rCard=RADIUS_CARD, rInner=RADIUS_CONTROL - 2,
         chevron=(ASSETS / "chevron-down.svg").as_posix(),
         check=(ASSETS / "check.svg").as_posix(),
@@ -454,7 +354,6 @@ def _palette(tokens: dict[str, str]) -> QPalette:
 
 
 def resolve(mode: Mode) -> bool:
-    """Should the dark palette be used for this mode?"""
     if mode == Mode.LIGHT:
         return False
     if mode == Mode.DARK:
@@ -463,17 +362,14 @@ def resolve(mode: Mode) -> bool:
 
 
 def apply_theme(app: QApplication, mode: Mode = Mode.SYSTEM) -> None:
-    """Apply the theme. Safe to call while the window is open.
+    """Set the theme, also while windows are open.
 
-    Qt does not re-resolve a palette a widget has already inherited, so every
-    live widget is repolished. Without that, the tables and the log keep the
-    previous theme's background while everything around them changes.
+    Qt keeps the old palette on existing widgets, so each of them is updated.
     """
     global _tokens, _is_dark
     _is_dark = resolve(mode)
 
-    accent_light, accent_dark = system_accents()
-    accent = accent_dark if _is_dark else accent_light
+    accent = _ACCENT_DARK if _is_dark else _ACCENT_LIGHT
 
     _tokens = dict(_DARK if _is_dark else _LIGHT)
     _tokens.update(_accent_tokens(accent, _is_dark))
@@ -491,7 +387,7 @@ def apply_theme(app: QApplication, mode: Mode = Mode.SYSTEM) -> None:
 
 
 def restyle(widget: QWidget) -> None:
-    """Re-evaluate a widget's stylesheet after a dynamic property changed."""
+    """Apply the stylesheet again after a property changed."""
     widget.style().unpolish(widget)
     widget.style().polish(widget)
     widget.update()

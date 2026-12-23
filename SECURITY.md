@@ -1,117 +1,46 @@
 # Security
 
-## Reporting a vulnerability
+Found something that could harm other users? Please [report it privately](https://github.com/asa07-salihg/Ayn-Thor-Compression/security/advisories/new) and not as an issue.
 
-Open a [private security advisory](https://github.com/asa07-salihg/Ayn-Thor-Compression/security/advisories/new).
-Please do not use a public issue for anything that lets someone run code on
-another user's machine.
+## Converter programs
 
-## The part worth scrutinising
+The app downloads programs and runs them, so this is the part that matters most.
 
-This app downloads executables and runs them. That is what it is for, and it is
-where the risk lives.
+- Each program comes from its own project, over HTTPS. A redirect to plain HTTP is refused.
+- The file is unpacked in a temporary folder and compared with the SHA-256 in [`manifest.py`](src/aynthor/core/tools/manifest.py). It's only copied to `tools` if it matches.
+- Only the files named in the manifest are taken from an archive.
+- The Tools window compares the files in `tools` again, and shows **Needs update** for one that is old or was changed.
+- The app never runs a converter it finds on `PATH`.
+- Every file is passed to a converter with its full path, so a game called `-o` can't be read as an option.
 
-**Downloads go through one path.** The tool installer and the updater both use
-[`core/net.py`](src/aynthor/core/net.py) and nothing else, so both get the same
-rules: HTTPS only including after a redirect (release assets redirect to a CDN,
-so redirects must be followed, but one that drops to plain HTTP is refused),
-certificates and hostnames verified explicitly, a size cap and a timeout on
-every request, and a partial download deleted rather than left behind.
+Two cases are weaker than that:
 
-**Only the verified copy runs.** There is no fallback to a converter found on
-`PATH`, and the 3DS tools, which are copied to a working directory before use,
-are compared by content rather than by size so an old or planted copy cannot
-survive there. An archive is checked for member count and unpacked size before
-extraction, because the archive itself is unpacked before any of it has been
-hashed.
+- **DolphinTool has no checksum**, because Dolphin doesn't publish one. The Tools window marks it as unverified. You can use the `DolphinTool.exe` from your own Dolphin instead.
+- **Tools > Check for updates** can install versions that are newer than the manifest. There's nothing to compare those with, so you're trusting the project's own release page. The app saves their checksum, so the Tools window still notices if a file changes later. Nothing is installed until you press the button.
 
-**Nothing a converter is given can be read as an option.** The tools take files
-as positional arguments and none of them supports `--`, so a ROM named `-o` or
-`--recursive` would be a flag rather than a file. Every path reaches them
-absolute, which on Windows starts with a drive letter and can never look like
-one.
+nsz is a Python package. The exe already has it inside. If you run the app from source, pip installs it.
 
-**Downloads are verified.** Every file is fetched to a scratch directory,
-unpacked there, hashed, and copied into `tools/` only once its SHA-256 matches
-the value recorded in
-[`core/tools/manifest.py`](src/aynthor/core/tools/manifest.py). Versions are
-pinned, so a moved or replaced upstream release cannot change what lands on
-disk. Only the archive members the manifest names are extracted, and an entry
-that would write outside the target directory is refused before extraction and
-checked again after.
+## Updating the app
 
-**One download cannot be verified.** Dolphin publishes its Windows builds from
-its own server with no signature and no digest, so there is nothing to pin
-against. That entry carries `sha256=None`, the Tools window marks it
-**unverified**, and the app offers to copy `DolphinTool.exe` out of a Dolphin
-install you already trust instead. It is the only such entry, and a test fails
-if another appears.
+The app only looks for a new version when you press **More > Check for updates**, and only installs it when you say so. The download has to match the `SHA256SUMS.txt` of that release.
 
-**An installed tool is re-checked, not trusted because it is there.** Its files
-are hashed against the manifest, so a copy left over from an older pin is shown
-as outdated and replaced with the pinned build rather than being used forever.
-
-**Checking for newer tools never installs one.** A version that is not in the
-manifest has no checksum to be verified against, so an updated tool ships in the
-next release of this app instead, after someone has read the upstream changelog
-for flag changes.
-
-**Updating the app itself** happens only on a button press. The new executable
-is verified against the `SHA256SUMS.txt` published with the same release; a
-mismatch discards the download and reports both digests, and a release with no
-checksum file cannot be installed from inside the app at all.
-
-## Console keys
-
-**This project never ships, downloads, transmits or logs `prod.keys`.**
-
-Switch compression needs keys dumped from a console you own. The app looks for
-them next to the exe, in `%USERPROFILE%\.switch\prod.keys`, or at a path you
-select.
-
-nsz reads its keys from its working directory, so the file is copied there for
-the length of one conversion and deleted afterwards, including when the
-conversion fails. It is not left behind, and a keys file you pointed at
-directly is never touched. The log names the folder the keys were found in, not
-the full path, because the log is what people paste into bug reports.
-
-`prod.keys`, `keys.txt` and `*.keys` are in `.gitignore`. Do not remove them: a
-keys file in a public repository is a takedown risk for the whole project, and
-git history keeps it after the file is deleted.
-
-## What the app sends
-
-HTTPS GETs to the release URLs in the manifest when you install a tool,
-`pip install nsz` when you install that one, and one GitHub API request when you
-press Check for updates. No telemetry, no background checks, no crash reporting.
-
-## The released exe
-
-Built by GitHub Actions from the tagged source
-([`release.yml`](.github/workflows/release.yml)), with a `SHA256SUMS.txt` beside
-it:
+The exe is built from the tagged source with [`build_exe.py`](packaging/build_exe.py), and you can build it yourself the same way. It isn't signed, so Windows shows a warning the first time. To check it yourself, compare this with `SHA256SUMS.txt`:
 
 ```powershell
 Get-FileHash .\AynThorCompression.exe -Algorithm SHA256
 ```
 
-It is not code-signed, so SmartScreen warns on first run. Verify the hash, or
-build it yourself.
+## Switch keys
+
+The app never downloads, uploads or shares `prod.keys`. It uses the file you choose, or one it finds next to the exe or in `%USERPROFILE%\.switch`.
+
+nsz only reads keys from its own folder. The app copies the file there for one conversion and deletes the copy afterwards. The log only shows the name of the folder the keys are in, because people paste the log into bug reports.
 
 ## Your files
 
-Everything happens locally; nothing is uploaded.
+Nothing is uploaded, and there's no telemetry. The app only goes online to install programs and to check for updates, and only when you ask.
 
-An imported list is a text file somebody else may have written, so the game
-name it supplies is reduced to a single folder name before it can be part of an
-output path. Left alone it decided where the converter wrote, and a converter
-writes with overwrite already on.
-
-A file that expands to more than its own header says it should is stopped and
-its partial output removed, rather than filling the disk first and comparing
-afterwards. Two operations modify files in
-place. **NDS trim** rewrites the cart image, copying it first when the output
-path differs from the input. **Delete the original after it converts** removes the input after
-a successful conversion: it is off by default, never remembered between
-sessions, asks for confirmation before a batch, and refuses unless the converter
-reported success and the output exists, differs from the input and is not empty.
+- **Delete the original after it converts** is off each time you start the app. An original is only deleted if the converter succeeded and wrote a new file.
+- **NDS trim** changes the file itself if the result has the same name and folder.
+- If a conversion fails or you stop it, the unfinished file is deleted.
+- The names in an imported list can't make the app write outside your output folder.

@@ -1,11 +1,4 @@
-"""The COM layer under the device support: tables, ids and struct layouts.
-
-A COM method is called by its position in the interface's function table, so
-one name out of place calls the wrong function with the wrong arguments. The
-lists in `fake_wpd` are copied from Microsoft's metadata (win32metadata, as
-generated into the `windows` crate, Windows.Win32.Devices.PortableDevices and
-Windows.Win32.System.Com), independently of the module under test.
-"""
+"""Function tables, ids and struct layouts for the device code."""
 
 from __future__ import annotations
 
@@ -39,8 +32,7 @@ def test_every_method_sits_where_windows_puts_it(interface):
 
 
 def test_a_data_stream_is_a_stream_first():
-    """The device's data stream inherits IStream, which inherits
-    ISequentialStream. Write is slot 4 and Commit slot 8 because of that."""
+    """It inherits from IStream, which puts Write in slot 4 and Commit in slot 8."""
     table = wpd.IPortableDeviceDataStream.table()
     assert table[:3] == ("QueryInterface", "AddRef", "Release")
     assert table.index("Write") == 4
@@ -50,8 +42,6 @@ def test_a_data_stream_is_a_stream_first():
 
 
 def test_a_guid_has_the_windows_memory_layout():
-    """`Data1..Data3` are little-endian and `Data4` is bytes, which is
-    `uuid.bytes_le`; the text form must survive the round trip."""
     text = "{EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C}"
     guid = com.GUID.of(text)
     assert guid.Data1 == 0xEF6B490D
@@ -86,10 +76,9 @@ def test_the_real_runtime_refuses_to_start_off_windows():
 
 @pytest.mark.skipif(not com.IS_WINDOWS, reason="needs the real Windows Portable Devices API")
 def test_the_real_device_manager_answers_on_windows():
-    """Every other test talks to a fake built from the published function
-    tables. This one goes through Windows itself, so a wrong slot or a wrong
-    GUID shows up on the Windows CI runner and not on someone's handheld. A
-    build machine has nothing plugged in, so an empty list is the answer."""
+    """The only test that uses Windows itself. A build machine has no devices, so the list is
+    empty.
+    """
     from aynthor.core.device import com_thread, scan
 
     class_not_registered = 0x80040154

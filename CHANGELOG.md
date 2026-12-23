@@ -3,6 +3,33 @@
 Notable changes, newest first. Versions follow
 [semantic versioning](https://semver.org/).
 
+## 1.7.0
+
+- **Adding a whole card is much faster.** 2,000 SNES games used to take about 10 seconds to appear in the queue, and now it's less than one. With a folder for each game it was 40 seconds.
+- **The window is redesigned.** Every console has a tab in its own colour, like the label on the spine of a game, and the rest is out of the way. More games fit on the screen.
+- **You can see how much each game shrank.** The bar in the Saved column is the old file, and the orange part is what's left of it.
+- **You can see how a run is going.** Under the queue there's the current game, how much is done, about how long it still takes, and how much space you've saved. The percentage is in the window title too, so you can see it in the taskbar.
+- **Headings show the console's name**, how many games it has, and how big they are.
+- **New icons and a new app icon.**
+- The setup guide lists what each program is for, and the buttons of the finish window are no longer cut off.
+- **Games are sorted by console, wherever they come from.** Files from Downloads get a heading too. If you change a game's console, it moves to the right heading. Games run in the order you see them.
+- **You can choose the ROMs folder on the handheld in the folder window again.** The app didn't recognise what you picked there.
+- **DS games are trimmed.** Without a ROMs folder or a handheld as the destination, they were always skipped as already there.
+- **An unfinished file never looks like a finished one.** A game only gets its real name once it's complete. Before, a conversion that failed, was cancelled or lost power left half a file, and the next Start skipped the game because of it. If you replace files, the old one is kept until the new one is done.
+- **Cancel isn't a failure.** The game you stopped says Skipped and runs again on the next Start. You can also add `.7z` files after a cancel, which didn't work until the next run.
+- **Sending a disc goes on where it stopped.** If the cable comes out halfway through a `.cue` with many tracks, the ones already on the handheld aren't refused or sent again.
+- **Unzipped games no longer fill up your PC.** After sending one to the handheld, the unzipped copy stayed on the PC.
+- **Unzip and Decompress are offered for the right files.** They were missing for some `.7z` files and shown for some that weren't compressed.
+- **Size and Saved are right for discs.** A disc in a zip counted as a few bytes, and so did one that was decompressed to `.cue`.
+- **A console preset only shows its own options.** After you looked at one console, the next one could show and save its options.
+- **The setup guide selects your handheld** if it's plugged in.
+- Settings, Tools and the destination are locked while games are running, and the Tools window stays open while it installs something.
+- Console presets are written in words, such as "DVD, zlib, 2 KB blocks".
+- The messages for a failed game are clearer, for example when the handheld can't be reached or the disk is full.
+- Hidden files that macOS leaves on SD cards are no longer added.
+- The CHD option "Overwrite existing" is gone. Settings > General decides that for every format.
+- More > Report a problem opens the issue page.
+
 ## 1.6.0
 
 - **Tools > Check for updates can install newer converters.** When a project has moved on, Update N tools downloads that build, hashes it, and keeps the hash next to the tool so the next open still trusts it. DolphinTool stays a hand copy because it has no checksum.

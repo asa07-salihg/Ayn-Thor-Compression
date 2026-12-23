@@ -1,16 +1,4 @@
-"""The catalogue of formats, and the rules for naming an output file.
-
-Three questions get asked about a format all over the app: which file
-extensions belong to it, which external tool implements it, and what the
-output should be called. Answering them in one table keeps the sidebar, the
-file dialogs, auto-detection and the queue from drifting apart -- a class of
-bug that already happened once: `.cci` was missing from the Decrypt 3DS
-extension list, so the file that ZCCI *Open* produces could not be
-decrypted at all.
-
-Per-format details, and why each platform gets the format it gets:
-each converter module under `core.converters`.
-"""
+"""The formats the app knows, and how their output files are named."""
 
 from __future__ import annotations
 
@@ -31,12 +19,10 @@ class FormatInfo:
     reason: str = ""  # why this format is the right target for that platform
     notes: str = ""   # shown above the format's options
     plain: str = ""   # one sentence for someone who has never heard of the format
-    # Extensions that mean the file has already been through this format, so
-    # adding one should queue an expand rather than a compress. Empty where the
-    # compressed form is the form the emulator wants to keep (7z and ZIP
-    # cartridge archives) or where nothing in the name distinguishes a
-    # processed file from an untouched one (NDS trim, Decrypt 3DS).
+    # Extensions of finished files in this format. Adding one of those means opening it. It
+    # stays empty for 7z and ZIP, which emulators read as they are.
     reverse_on: tuple[str, ...] = ()
+    reverse: str = ""   # what opening such a file is called, if it can be done
 
 
 FORMAT_CATALOG: tuple[FormatInfo, ...] = (
@@ -47,9 +33,9 @@ FORMAT_CATALOG: tuple[FormatInfo, ...] = (
         (".cue", ".bin", ".iso", ".gdi", ".chd", ".img"),
         "chdman",
         reverse_on=(".chd",),
-        reason="One file instead of a cue/bin pair, and every mainstream disc "
-               "emulator reads it directly.",
-        notes="PS2 on NetherSX2 needs zlib and hunk 2048; it cannot read zstd CHDs.",
+        reverse="Decompress",
+        reason="One file instead of cue and bin, and the common disc emulators read it.",
+        notes="NetherSX2 can't read a CHD made with zstd. Use zlib and hunk 2048 for PS2.",
         plain="A compressed disc image. Most disc emulators open it directly.",
     ),
     FormatInfo(
@@ -59,9 +45,10 @@ FORMAT_CATALOG: tuple[FormatInfo, ...] = (
         (".iso", ".wbfs", ".rvz", ".wia", ".gcz"),
         "DolphinTool",
         reverse_on=(".rvz",),
-        reason="Dolphin's own format. It drops the junk padding Nintendo discs "
-               "are full of, which GCZ and WBFS keep.",
-        notes="Defaults are Dolphin's: zstd level 5, block size 131072.",
+        reverse="Decompress",
+        reason="Dolphin's own format. It leaves out the padding on Nintendo discs, "
+               "which GCZ and WBFS keep.",
+        notes="The defaults are Dolphin's own: zstd level 5 and block size 131072.",
         plain="Dolphin's compressed format for GameCube and Wii discs.",
     ),
     FormatInfo(
@@ -71,9 +58,9 @@ FORMAT_CATALOG: tuple[FormatInfo, ...] = (
         (".iso", ".cso", ".zso", ".dax"),
         "maxcso",
         reverse_on=(".cso", ".zso", ".dax"),
-        reason="Smaller than CHD on PSP titles, and PPSSPP reads it natively. "
-               "Pick CHD instead if you want one format across all disc systems.",
-        notes="ZSO trades a little size for much faster decompression on weak hardware.",
+        reverse="Decompress",
+        reason="A bit smaller than CHD for PSP games, and PPSSPP reads it.",
+        notes="ZSO is slightly larger but faster to read on weak hardware.",
         plain="A compressed PSP disc that PPSSPP opens directly.",
     ),
     FormatInfo(
@@ -84,10 +71,10 @@ FORMAT_CATALOG: tuple[FormatInfo, ...] = (
          ".zcci", ".zcia", ".zcxi", ".z3dsx", ".z3ds"),
         "rom-converto (or z3ds_compressor)",
         reverse_on=(".zcci", ".zcia", ".zcxi", ".z3dsx", ".z3ds"),
-        reason="The only compressed 3DS format Azahar loads directly. Around a "
-               "quarter off a decrypted cart.",
-        notes="The ROM must be decrypted first: encrypted bytes do not compress. "
-              "Open restores the original file byte for byte.",
+        reverse="Decompress",
+        reason="The only compressed 3DS format Azahar opens. It saves about a quarter.",
+        notes="The game has to be decrypted first, because encrypted data doesn't compress. "
+              "Opening it later gives back exactly the same file.",
         plain="A compressed 3DS game that Azahar opens directly.",
     ),
     FormatInfo(
@@ -96,10 +83,9 @@ FORMAT_CATALOG: tuple[FormatInfo, ...] = (
         "Nintendo DS",
         (".nds",),
         "ndstrim",
-        reason="melonDS will not read an archive, so trimming the unused tail of "
-               "the cart is the only saving available.",
-        notes="Optional. DS carts are small to begin with; this is worth doing "
-              "only on the handful of titles with large padding.",
+        reason="melonDS can't read archives, so this is the only way to make a DS game "
+               "smaller.",
+        notes="DS games are small anyway. Only a few have a lot of unused space.",
         plain="Cuts the unused space off the end of a DS game.",
     ),
     FormatInfo(
@@ -109,10 +95,9 @@ FORMAT_CATALOG: tuple[FormatInfo, ...] = (
         (".nsp", ".xci", ".nsz", ".xcz"),
         "nsz",
         reverse_on=(".nsz", ".xcz"),
-        reason="Recompresses the NCA contents with zstd while leaving every "
-               "signature intact, so installers still accept the file.",
-        notes="Needs your own prod.keys. Base game, update and DLC are separate "
-              "files and are compressed separately.",
+        reverse="Decompress",
+        reason="Smaller, and it still installs, because the signatures stay as they are.",
+        notes="Needs your own prod.keys. The base game, update and DLC are separate files.",
         plain="A compressed Switch file that installs just like the original.",
     ),
     FormatInfo(
@@ -123,10 +108,9 @@ FORMAT_CATALOG: tuple[FormatInfo, ...] = (
         (".sfc", ".smc", ".gba", ".gb", ".gbc", ".md", ".gen", ".smd",
          ".sms", ".gg", ".pce", ".32x", ".sg", ".7z", ".zip"),
         "7-Zip",
-        reason="Cartridge ROMs are plain data and compress well. RetroArch opens "
-               "7z transparently.",
-        notes="Use ZIP for FBNeo and MAME: those cores expect a zipped romset and "
-              "will not look inside a 7z.",
+        reverse="Unzip",
+        reason="Cartridge ROMs compress well, and RetroArch opens a 7z directly.",
+        notes="FBNeo and MAME need ZIP. They can't open a 7z.",
         plain="Packs the game into an archive that RetroArch opens directly.",
     ),
     FormatInfo(
@@ -135,25 +119,20 @@ FORMAT_CATALOG: tuple[FormatInfo, ...] = (
         "Wii U",
         (".wud", ".wux", ".wua"),
         "rom-converto",
-        reason="Packs the game, its update and its DLC into a single archive that "
-               "Cemu mounts as one title.",
-        notes="A .wud or .wux disc image needs its disc key. There is no reverse "
-              "direction: Cemu reads WUA, nothing converts back.",
+        reason="One file for the game, its update and its DLC.",
+        notes="A .wud or .wux image needs its disc key. A WUA can't be converted back.",
         plain="Packs a Wii U game, its update and its DLC into one file for Cemu.",
     ),
-    # Deliberately last. Auto-detect walks this catalogue in order and a .cia or
-    # .3ds is far more often headed for compression than for decryption, so ZCCI
-    # should win the extension race; Decrypt 3DS is chosen from the sidebar.
+    # Last, because `detect_format` takes the first match and a .cia or .3ds should become
+    # ZCCI.
     FormatInfo(
         CompressionFormat.DEC_3DS,
         "Decrypt 3DS",
         "Nintendo 3DS (.cia / .3ds / .cci)",
         (".cia", ".3ds", ".cci"),
         "ctrtool + decrypt + makerom",
-        reason="A cart dumped from a console is encrypted. Emulators can decrypt "
-               "on the fly, compressors cannot -- so this has to happen first.",
-        notes="Handles game, update, DLC and demo CIAs plus .3ds and .cci carts. "
-              "DSiWare (TWL) titles are not supported.",
+        reason="Games dumped from a console are encrypted and can't be compressed like that.",
+        notes="Works with .3ds, .cci and .cia files. DSiWare isn't supported.",
         plain="Removes the encryption from a 3DS game so it can be compressed.",
     ),
 )
@@ -161,12 +140,12 @@ FORMAT_CATALOG: tuple[FormatInfo, ...] = (
 _BY_FORMAT = {info.format: info for info in FORMAT_CATALOG}
 
 
-def format_info(fmt: CompressionFormat) -> FormatInfo | None:
-    return _BY_FORMAT.get(fmt)
+def format_info(fmt: CompressionFormat) -> FormatInfo:
+    return _BY_FORMAT[fmt]
 
 
 def detect_format(path: Path) -> FormatInfo | None:
-    """First catalogue entry that claims this extension, or None."""
+    """The first format that takes this extension, or None."""
     ext = path.suffix.lower()
     for info in FORMAT_CATALOG:
         if ext in info.extensions:
@@ -175,38 +154,31 @@ def detect_format(path: Path) -> FormatInfo | None:
 
 
 def natural_mode(path: Path, target: CompressionFormat) -> ConversionMode:
-    """Which direction adding this file should mean.
+    """COMPRESS, or DECOMPRESS for a file that is already in this format.
 
-    Why
-        A `.chd` dropped on the window is not a file anybody wants compressed
-        to CHD, and queueing it that way produced a row whose output was its own
-        input: it either overwrote the file or was skipped by the conflict
-        policy, and neither said why. A file that is already in the target
-        format is a request to get the original back.
-
-        Only the disc and container formats do this. A `.7z` of a cartridge ROM
-        is the form RetroArch reads, and a folder of MAME `.zip` romsets is
-        meant to stay zipped, so those stay a compress and the row menu still
-        offers Open for the odd file that needs it.
+    A 7z or zip stays as it is, because emulators read those directly.
     """
-    info = format_info(target)
-    if info is not None and path.suffix.lower() in info.reverse_on:
+    if path.suffix.lower() in format_info(target).reverse_on:
         return ConversionMode.DECOMPRESS
     return ConversionMode.COMPRESS
 
 
+def can_reverse(path: Path, fmt: CompressionFormat) -> bool:
+    """True if `path` is a finished file in this format that can be opened again."""
+    info = format_info(fmt)
+    finished = (".7z", ".zip") if fmt is CompressionFormat.SEVEN_ZIP else info.reverse_on
+    return bool(info.reverse) and path.suffix.lower() in finished
+
+
 def known_extensions() -> set[str]:
-    """Every extension the app recognises, for folder scans and file dialogs."""
     return {ext for info in FORMAT_CATALOG for ext in info.extensions} | {".rar"}
 
 
 def file_dialog_filter() -> str:
-    """What Add files lists in the picker.
+    """The filter for the Add files window.
 
-    Windows' native dialog truncates a long wildcard group from the end.
-    The old filter was every extension alphabetically, so `.7z` (early)
-    still matched and `.zip` (near the end) vanished: a folder of zips
-    looked empty. Archives are their own short group and come first.
+    Windows cuts a long list of extensions off at the end, so archives come first and have a
+    group of their own.
     """
     claimed: set[str] = set()
     parts: list[str] = []
@@ -226,8 +198,6 @@ def file_dialog_filter() -> str:
     return ";;".join(parts)
 
 
-# --------------------------------------------------------------- output naming
-
 _COMPRESS_SUFFIX = {
     CompressionFormat.CHD: ".chd",
     CompressionFormat.RVZ: ".rvz",
@@ -236,15 +206,11 @@ _COMPRESS_SUFFIX = {
     CompressionFormat.WUA: ".wua",
 }
 
-# Two formats let their options pick the container, and the name has to follow.
-# 7-Zip writes a real ZIP when the arcade preset asks for one, and FBNeo and
-# MAME look for `game.zip`; a ZIP called `game.7z` is a romset those cores never
-# find. maxcso is the same story for ZSO and DAX.
+# MAME and FBNeo only find `game.zip`, so the name has to match the type.
 _ARCHIVE_SUFFIX = {"7z": ".7z", "zip": ".zip"}
 _CSO_SUFFIX = {"cso1": ".cso", "cso2": ".cso", "zso": ".zso", "dax": ".dax"}
 
-# A Z3DS container keeps the original container's identity in its extension, so
-# Open can restore the right file without reading the header first.
+# The extension says what is inside, for opening it later.
 _Z3DS_SUFFIX = {".cci": ".zcci", ".3ds": ".zcci", ".cia": ".zcia",
                 ".cxi": ".zcxi", ".3dsx": ".z3dsx"}
 _NSZ_SUFFIX = {".xci": ".xcz", ".nsp": ".nsz"}
@@ -256,13 +222,11 @@ def suggest_output_path(
     mode: ConversionMode = ConversionMode.COMPRESS,
     options: dict | None = None,
 ) -> Path:
-    """Where the result should land, before output-folder and conflict rules.
+    """Default path of the result, next to the input.
 
-    `options` are the row's tool options, because for 7-Zip and maxcso they are
-    what decides which container gets written, and the extension has to say so.
+    `options` can change the extension, as with 7z and ZIP.
     """
     if mode == ConversionMode.MOVE:
-        # Keep the source name; output_for still places it in the game folder.
         return input_path
     if mode == ConversionMode.DECOMPRESS:
         return _decompressed_path(input_path, target, options)
@@ -270,10 +234,9 @@ def suggest_output_path(
     options = options or {}
     ext = input_path.suffix.lower()
     if target == CompressionFormat.NDS_TRIM:
-        # ndstrim rewrites the cart in place; there is no second file.
+        # ndstrim edits the cart itself.
         return input_path
     if target == CompressionFormat.DEC_3DS:
-        # .3ds and .cci are both NCSD carts and both come back out as .cci.
         out_ext = ".cia" if ext == ".cia" else ".cci"
         return input_path.with_name(f"{input_path.stem}-decrypted{out_ext}")
     if target == CompressionFormat.Z3DS:
@@ -294,8 +257,7 @@ def _decompressed_path(input_path: Path, target: CompressionFormat,
     ext = input_path.suffix.lower()
     options = options or {}
     if target == CompressionFormat.CHD:
-        # A DVD CHD (PS2, PSP) comes back as one ISO. Naming it .cue makes
-        # chdman write the ISO bytes into a file no emulator will open.
+        # A DVD CHD comes back as one ISO.
         if options.get("chd_type") == "createdvd":
             return input_path.with_suffix(".iso")
         return input_path.with_suffix(".cue")
@@ -306,6 +268,6 @@ def _decompressed_path(input_path: Path, target: CompressionFormat,
     if target == CompressionFormat.NSZ:
         return input_path.with_suffix(".xci" if ext == ".xcz" else ".nsp")
     if target == CompressionFormat.SEVEN_ZIP:
-        # An archive expands into a folder, not a file.
+        # Into a folder.
         return input_path.parent / input_path.stem
     return input_path.with_suffix(".out")

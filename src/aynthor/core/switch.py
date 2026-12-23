@@ -1,13 +1,6 @@
-"""Tell a Switch base game, update and DLC apart, and group them.
+"""Tell Switch base games, updates and DLC apart, and find what belongs together.
 
-Base and update are easy (title id, or the words update/dlc/pack). The
-only grouping rule that matters after that: once a base title is known,
-every file whose name starts with that title belongs in the same tree.
-
-Dump names use underscores (`pack_dlc`). Those become spaces first so
-markers and headers can be read.
-
-Title id ranges: https://switchbrew.org/wiki/Title_list
+https://switchbrew.org/wiki/Title_list
 """
 
 from __future__ import annotations
@@ -21,13 +14,10 @@ SWITCH_EXTENSIONS = frozenset({".nsp", ".xci", ".nsz", ".xcz"})
 
 _TITLE_ID = re.compile(r"0100[0-9A-Fa-f]{12}", re.I)
 
-# The bits of a title id that say which part of a title this is, rather than
-# which title. See `title_family`.
+# The bits that name the game. The rest is base, update or DLC.
 _FAMILY_MASK = ~0x1FFF
 
-# `[DLC]`, `(update)`, `[v1.2.0]`: what a dumper wrote about the file, as
-# opposed to the title itself. Read before the title id; the title is read
-# only when there is no id at all.
+# `[DLC]`, `(update)` or `[v1.2.0]`.
 _BRACKETED_TAG = re.compile(r"[\[({]([^\[\](){}]*)[\])}]")
 
 _UPDATE_WORD = re.compile(
@@ -40,7 +30,7 @@ _DLC_WORD = re.compile(
     re.I,
 )
 
-# Strip only a short pack tail at the end (one brand word + set/pack, or dlc).
+# "Pack", "Set 1" or "DLC" at the end, with the word before it.
 _TRAILING_JUNK = re.compile(
     r"\s+(?:"
     r"\S+\s+cover\s+set\s*(?:\d+|[a-z])|"
@@ -73,18 +63,10 @@ def is_switch_rom(path: Path) -> bool:
 
 
 def title_family(path: Path) -> str:
-    """The id a base game, its update and its DLC all share.
+    """The part of the title id that a game shares with its updates and DLC.
 
-    A title id is 16 hex digits and the low 13 bits are the content type:
-    a base ends `…000`, its update is base + 0x800, and its DLC ids run from
-    base + 0x1001 upwards. Masking those bits off is what puts the three in
-    one family.
-
-    This used to keep the first 13 characters, which is right for an update
-    (only the last three digits move) and wrong for DLC, whose fourth digit
-    from the end moves too. Real DLC therefore never joined its base:
-    `01007EF00011E000` and `01007EF00011F001` are Tears of the Kingdom and
-    its DLC, and the old prefix made them two different games.
+    A base id ends in 000, its update is base + 0x800, and DLC starts at base + 0x1001. So
+    `01007EF00011E000` and `01007EF00011F001` are the same game.
     """
     found = _TITLE_ID.search(path.stem)
     if not found:
@@ -93,7 +75,6 @@ def title_family(path: Path) -> str:
 
 
 def _id_says_base(stem: str) -> bool:
-    """The name carries a title id and that id is a base game's."""
     found = _TITLE_ID.search(stem)
     if found is None:
         return False
@@ -101,23 +82,17 @@ def _id_says_base(stem: str) -> bool:
 
 
 def _readable(name: str) -> str:
-    """Turn `pack_dlc` and `v-ys_x` into words. Underscore is a word char; spaces are not."""
+    """Turn `pack_dlc` into words."""
     name = re.sub(r"[_\-]+", " ", name)
     name = re.sub(r"[\[\](){}]+", " ", name)
     return re.sub(r"\s+", " ", name).strip(" .-_")
 
 
 def detect_content_type(path: Path) -> ContentType:
-    """Base, update or DLC, read from the dump name.
+    """Base, update or DLC.
 
-    A marker a dumper put in brackets is read first, because `[DLC]` is a
-    statement about the file and beats everything. After that the title id
-    decides, and only a file with no id falls back to reading the bare title.
-
-    That order matters because these words are also ordinary English. The
-    Jackbox Party Pack 8 is a base game whose name contains "pack", and
-    matching the whole title first typed it as DLC, merged it with Party
-    Pack 9 under a truncated name, and warned about DLC with no base.
+    Tags in brackets come first, then the title id. The title itself is the last resort,
+    because "The Jackbox Party Pack 8" is a game and not a DLC pack.
     """
     stem = path.stem
     tagged = " ".join(_readable(tag) for tag in _BRACKETED_TAG.findall(stem))
@@ -138,8 +113,7 @@ def detect_content_type(path: Path) -> ContentType:
     name = _readable(stem)
     if _UPDATE_WORD.search(name):
         return ContentType.UPDATE
-    # A cartridge is the base game. "Party Pack" is the title, and reading
-    # "pack" as DLC put the cart in its own folder beside the NSP update.
+    # A cartridge is always the base game.
     if path.suffix.lower() in {".xci", ".xcz"}:
         return ContentType.BASE
     if _DLC_WORD.search(name):
@@ -155,22 +129,14 @@ def normalize_game_name(path: Path) -> str:
     name = re.sub(r"\b\d+\.\d+(?:\.\d+)*\b", "", name)
     name = re.sub(r"\s+", " ", name).strip(" .-_")
     if not _id_says_base(path.stem):
-        # Only a file that might be an add-on gets its tail trimmed. When the
-        # title id ends `000` the file is the base game and every word in its
-        # name is part of the title: "The Jackbox Party Pack 8" was being cut
-        # down to "The Jackbox", which is not a game and grouped Pack 8 and
-        # Pack 9 into one folder.
+        # Not for base games, or "The Jackbox Party Pack 8" becomes "The Jackbox".
         name = _TRAILING_JUNK.sub("", name).strip(" .-_")
     name = _drop_repeated_tail(name)
     return name or _readable(path.stem) or path.stem
 
 
 def _drop_repeated_tail(name: str) -> str:
-    """Collapse a title that dumps repeat in the name.
-
-    `… Cold Steel III Cold Steel III` (adjacent block) and
-    `ys x nordics ys x …` (opening title echoed later).
-    """
+    """Remove a title that is repeated at the end of the name."""
     words = name.split()
     n = len(words)
     if n < 3:
@@ -193,11 +159,7 @@ def _drop_repeated_tail(name: str) -> str:
 
 
 def titles_share_game(left: str, right: str) -> bool:
-    """Same game when one title is the header (prefix) of the other.
-
-    That is the whole rule: base `Ys X Nordics` owns every
-    `Ys X Nordics … whatever pack dlc` name.
-    """
+    """True if one title starts with the other."""
     a, b = left.strip(), right.strip()
     if not a or not b:
         return False
@@ -206,22 +168,11 @@ def titles_share_game(left: str, right: str) -> bool:
 
 
 def canonical_title(*names: str) -> str:
-    """Shortest title among names that share a header."""
+    """The shortest title that the other names start with."""
     cleaned = [n.strip() for n in names if n and n.strip()]
     if not cleaned:
         return ""
     return min(cleaned, key=len)
-
-
-def common_word_prefix(left: str, right: str) -> str:
-    a = left.casefold().split()
-    b = right.casefold().split()
-    out: list[str] = []
-    for x, y in zip(a, b, strict=False):
-        if x != y:
-            break
-        out.append(x)
-    return " ".join(out)
 
 
 def sort_switch_files(files: list[Path]) -> list[Path]:
@@ -229,46 +180,6 @@ def sort_switch_files(files: list[Path]) -> list[Path]:
         files,
         key=lambda p: (_CONTENT_ORDER.get(detect_content_type(p), 9), p.name.lower()),
     )
-
-
-def group_switch_files(files: list[Path]) -> dict[str, list[Path]]:
-    """Cluster by title id, else by header: shortest title wins as the key."""
-    by_id: dict[str, list[Path]] = {}
-    no_id: list[Path] = []
-    for path in files:
-        if not is_switch_rom(path):
-            continue
-        family = title_family(path)
-        if family:
-            by_id.setdefault(family, []).append(path)
-        else:
-            no_id.append(path)
-
-    groups: dict[str, list[Path]] = {}
-    for members in by_id.values():
-        label = min((normalize_game_name(p) for p in members), key=len)
-        groups.setdefault(label, []).extend(members)
-
-    # Sort shortest title first so a base header absorbs longer DLC names.
-    pending = sorted(no_id, key=lambda p: len(normalize_game_name(p)))
-    for path in pending:
-        label = normalize_game_name(path)
-        parent = next(
-            (existing for existing in groups if titles_share_game(label, existing)),
-            None,
-        )
-        if parent is None:
-            groups[label] = [path]
-            continue
-        key = canonical_title(parent, label) or parent
-        if key != parent:
-            groups.setdefault(key, []).extend(groups.pop(parent))
-            parent = key
-        groups.setdefault(parent, []).append(path)
-
-    for key in groups:
-        groups[key] = sort_switch_files(groups[key])
-    return groups
 
 
 def content_warnings(types: Sequence[ContentType | str]) -> list[str]:

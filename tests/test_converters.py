@@ -1,10 +1,4 @@
-"""Converters whose output path is not simply the one the queue predicted.
-
-The queue decides where a row's result goes, the conflict policy is applied to
-that path, and only then does a tool run. A converter that names its own output
-therefore has to be brought back to the agreed path, or the policy was decided
-about a file nobody writes.
-"""
+"""Command lines, and converters that choose their own output name."""
 
 from __future__ import annotations
 
@@ -27,12 +21,7 @@ def _nsz_job(src: Path, dst: Path) -> ConversionJob:
 
 
 def test_nsz_output_lands_on_the_path_the_queue_promised(tmp_path: Path, monkeypatch):
-    """nsz only takes a directory and names the file itself, from the *input*
-    stem. So `Ys X Nordics [0100BAC01E57E800][v0].nsp` came out as
-    `…[0100BAC01E57E800][v0].nsz` while the queue, the game folder and the
-    conflict policy had all agreed on `Ys X Nordics.nsz`. The folder ES-DE
-    launches is the one holding a file with the folder's own name, and that
-    file was never written."""
+    """nsz takes a folder and names the file after the input."""
     from aynthor.core.converters import nsz as nsz_module
 
     keys = tmp_path / "prod.keys"
@@ -64,9 +53,7 @@ def test_nsz_output_lands_on_the_path_the_queue_promised(tmp_path: Path, monkeyp
 def test_nsz_does_not_write_over_the_file_the_policy_stepped_around(
     tmp_path: Path, monkeypatch,
 ):
-    """With the policy on rename the queue hands back `Game_1.nsz`, and nsz
-    still wrote `Game.nsz` -- straight over the file the policy existed to
-    protect."""
+    """The output is `Game_1.nsz` because there's already a `Game.nsz`."""
     from aynthor.core.converters import nsz as nsz_module
 
     keys = tmp_path / "prod.keys"
@@ -95,16 +82,63 @@ def test_nsz_does_not_write_over_the_file_the_policy_stepped_around(
     assert (tmp_path / "out" / "Game_1.nsz").read_bytes() == b"new"
 
 
+C, D = {"mode": "compress"}, {"mode": "decompress"}
+
+
+@pytest.mark.parametrize(("fmt", "source", "output", "options", "expected"), [
+    ("chd", "Game.cue", "Game.chd", {**C, "codecs": ["zlib", "flac"]},
+     "createcd -i {in} -o {out} -c cdzl,cdfl"),
+    ("chd", "Game.iso", "Game.chd",
+     {**C, "chd_type": "createdvd", "codecs": ["zlib", "huff"], "hunk_size": 2048},
+     "createdvd -i {in} -o {out} -c zlib -hs 2048"),
+    ("chd", "Game.chd", "Game.cue", D, "extractcd -i {in} -o {out}"),
+    ("chd", "Game.chd", "Game.iso", {**D, "chd_type": "createdvd"},
+     "extractdvd -i {in} -o {out}"),
+    ("rvz", "Game.iso", "Game.rvz", {**C, "codec": "zstd", "level": 5, "block_size": 131072},
+     "convert -i {in} -o {out} -f rvz -b 131072 -c zstd -l 5"),
+    ("rvz", "Game.rvz", "Game.iso", D, "convert -i {in} -o {out} -f iso"),
+    ("rvz", "Game.iso", "Game.gcz", {**C, "out_fmt": "gcz", "block_size": 32768},
+     "convert -i {in} -o {out} -f gcz -b 32768"),
+    ("cso", "Game.iso", "Game.cso", {**C, "methods": ["zlib"], "threads": 2},
+     "--format=cso1 --use-zlib --threads=2 {in} -o {out}"),
+    ("cso", "Game.cso", "Game.iso", D, "--decompress {in} -o {out}"),
+    ("7z", "Game.sfc", "Game.7z", {**C, "method": "LZMA2"},
+     "a -t7z -mx=9 -m0=LZMA2 -ms=on -mmt=on {out} {in}"),
+    ("7z", "Game.neo", "Game.zip", {**C, "archive_type": "zip", "method": "LZMA2"},
+     "a -tzip -mx=9 -mmt=on {out} {in}"),
+    ("7z", "Game.7z", "Dr. Mario", D, "x {in} -o{out} -y"),
+    ("wua", "Game.wua", "Out.wua", {**C, "level": 6}, "wup compress -o {out} -l 6 {in}"),
+    ("nds_trim", "Game.nds", "Out.nds", C, "-i {out}"),
+])
+def test_each_tool_gets_the_right_arguments(
+        tmp_path, monkeypatch, fmt, source, output, options, expected):
+    from aynthor.core.converters import base
+    from aynthor.core.converters.registry import get_converter
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(base, "tool_path", lambda _name: Path(__file__))
+    monkeypatch.setattr(base, "run_tool", lambda _tool, args, **_kwargs: (
+        calls.append(args), subprocess.CompletedProcess([], 0, "", ""))[1])
+    job = ConversionJob(input_path=tmp_path / source, output_path=tmp_path / output,
+                        format=CompressionFormat(fmt), options=dict(options))
+    job.input_path.write_bytes(b"\0" * 64)
+
+    ok, message = get_converter(job.format).convert(job)
+
+    assert ok, message
+    names = {str(job.input_path): "{in}", str(job.output_path): "{out}",
+             f"-o{job.output_path}": "-o{out}"}
+    assert " ".join(names.get(arg, arg) for arg in calls[0]) == expected
+
+
 @pytest.mark.skipif(shutil.which("7za") is None, reason="needs a real 7-Zip")
 def test_archiving_over_an_existing_archive_replaces_it(tmp_path: Path, monkeypatch):
-    """7-Zip's `a` is add-or-update, not create. Pointed at an archive that is
-    already there it merged the new ROM in beside the old one, so "overwrite"
-    produced a 7z holding two games and a saving figure measured against the
-    pair."""
+    """7-Zip's `a` command adds to an archive that already exists."""
     from aynthor.core.converters import archive as archive_module
+    from aynthor.core.converters import base
 
     monkeypatch.setattr(
-        archive_module, "tool_path", lambda _name: Path(shutil.which("7za")))
+        base, "tool_path", lambda _name: Path(shutil.which("7za")))
 
     first = tmp_path / "Game.sfc"
     first.write_bytes(b"a" * 512)

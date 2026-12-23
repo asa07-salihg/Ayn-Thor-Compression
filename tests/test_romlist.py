@@ -1,4 +1,4 @@
-"""Parsing a list file and matching its entries to files on a card."""
+"""Reading a list of games and finding their files on a card."""
 
 from __future__ import annotations
 
@@ -59,11 +59,6 @@ def table_file(tmp_path: Path) -> Path:
 
 
 def test_a_markdown_table_is_read_too(table_file):
-    """A list pasted into a document to tick titles off is the common shape.
-
-    Reading only the arrow form meant such a file imported nothing at all, with
-    no error to explain why.
-    """
     entries = parse_list_file(table_file)
     assert [e.game for e in entries] == ["Chrono Cross", "Persona 4", "Metroid Prime"]
 
@@ -75,7 +70,7 @@ def test_the_table_header_and_separator_are_not_entries(table_file):
 
 
 def test_a_prose_row_is_rejected(table_file):
-    """The platform column holds one token; a sentence there is not an entry."""
+    """A platform is a single word."""
     assert all(len(e.platform.split()) == 1 for e in parse_list_file(table_file))
 
 
@@ -83,7 +78,6 @@ def test_the_shipped_sample_parses():
     sample = Path(__file__).resolve().parents[1] / "examples" / "sample-list.txt"
     entries = parse_list_file(sample)
     assert len(entries) >= 20
-    # It documents both shapes, so both must survive.
     assert any(e.game == "Chrono Cross" for e in entries)      # arrow form
     assert any(e.game == "Silent Hill 2" for e in entries)     # table form
 
@@ -125,7 +119,6 @@ def test_matches_a_game_despite_region_tags(roms_root):
 
 
 def test_two_keywords_are_required_so_near_misses_do_not_match(roms_root):
-    """"Mario Kart" must not match "Super Mario World"."""
     assert find_rom_files(roms_root, "snes", "Mario Kart") == []
 
 
@@ -160,7 +153,6 @@ def test_queue_entries_carry_the_game_name_for_grouping(list_file, roms_root):
 
 
 def test_an_edited_preset_reaches_an_imported_list(list_file, roms_root):
-    """The list says which platform; the preset says what that platform becomes."""
     from aynthor.core.presets import PresetTable
 
     table = PresetTable()
@@ -170,14 +162,8 @@ def test_an_edited_preset_reaches_an_imported_list(list_file, roms_root):
     assert ps2.options["hunk_size"] == 8192
 
 
-# --------------------------------------------------------------- performance
-
 def test_each_platform_folder_is_walked_once_per_import(list_file, roms_root, monkeypatch):
-    """Matching used to re-walk the whole folder for every line of the list.
-
-    A real list is over a thousand entries and a real card is tens of thousands
-    of files, so that meant a thousand full walks over an SD card.
-    """
+    """A list can have a thousand games, and a card tens of thousands of files."""
     from aynthor.core import romlist
 
     walks: list[str] = []
@@ -191,8 +177,7 @@ def test_each_platform_folder_is_walked_once_per_import(list_file, roms_root, mo
     entries = parse_list_file(list_file)
     entries_to_queue(entries, roms_root)
 
-    # Switch is looked up twice by design: once to index it, once to find the
-    # folder a matched title lives in. Nothing else may repeat.
+    # Switch is searched twice, once for the index and once for the folder of a match.
     non_switch = [p for p in walks if p != "switch"]
     assert len(non_switch) == len(set(non_switch)), walks
 
@@ -214,7 +199,6 @@ def test_the_index_lowercases_names_once_for_scoring(roms_root):
 
 
 def test_an_index_can_be_shared_across_calls(roms_root):
-    """Passing one in is what entries_to_queue does; it must not change results."""
     from aynthor.core.romlist import RomIndex
 
     index = RomIndex(roms_root)
@@ -223,13 +207,8 @@ def test_an_index_can_be_shared_across_calls(roms_root):
     assert with_index == without
 
 
-
 def test_a_list_saved_from_notepad_is_read_whichever_way(tmp_path: Path):
-    """Notepad offers UTF-8, "UTF-8 with BOM" and "Unicode" (UTF-16). Reading
-    every one of them as plain UTF-8 left the byte order mark in front of the
-    first line, so a table's first entry was dropped and an arrow list's first
-    game carried a U+FEFF into the folder name written to the card. A UTF-16
-    file produced no entries at all."""
+    """Notepad can save UTF-8 with a byte order mark, or UTF-16."""
     body = "| Chrono Cross | psx | CHD |\nDracula X -> psx -> CHD\n"
     expected = [("Chrono Cross", "psx"), ("Dracula X", "psx")]
 

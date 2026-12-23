@@ -4,13 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aynthor-compression"
-version = "1.6.0"
-description = "Desktop front end for the ROM compression tools emulators expect"
+version = "1.7.0"
+description = "Compress ROMs for emulators and send them to an Android handheld"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-# No "License :: OSI Approved" classifier: setuptools rejects a project that
-# carries both, since PEP 639 made the expression above the single source.
 authors = [{ name = "Ahmet Salih Golen" }]
 keywords = ["rom", "compression", "chd", "rvz", "nsz", "zcci", "emulation", "es-de"]
 classifiers = [
@@ -52,9 +50,7 @@ aynthor = "aynthor.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-aynthor = ["ui/assets/*"]
-
-# ---------------------------------------------------------------------------
+aynthor = ["ui/assets/*", "ui/assets/icons/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -77,23 +73,15 @@ select = [
     "BLE",      # blind except
     "RUF",
 ]
-# BLE001 is selected rather than ignored: catching everything is sometimes
-# right here (the window must survive a converter that raises something
-# unexpected) but it should have to be justified in place, with a noqa and a
-# comment, not allowed everywhere by default.
-
-[tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101"]
 
 [tool.mypy]
 python_version = "3.10"
-files = ["src/aynthor"]
+files = ["src/aynthor", "scripts", "packaging/build_exe.py"]
 ignore_missing_imports = true
-# The Qt layer is checked loosely: PySide6's stubs disagree with themselves on
-# enum and signal types often enough that stricter settings produce noise, not
-# bugs. core/ is where the logic lives and it is checked properly.
 warn_unused_ignores = true
 
+# CI checks the types without these, so ignore them when they're installed too.
 [[tool.mypy.overrides]]
-module = "aynthor.ui.*"
-disallow_untyped_defs = false
+module = ["PySide6.*", "zstandard.*", "nsz.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true

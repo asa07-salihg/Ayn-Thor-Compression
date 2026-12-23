@@ -1,48 +1,29 @@
-"""Filesystem locations and the one function that runs an external tool.
-
-Every converter shells out to a binary, and all of them need the same three
-things: the path to that binary, a subprocess that does not flash a console
-window on Windows, and output streamed back line by line so the progress
-bar can move. `run_tool` is that function. Doing it once here is also what
-keeps `CREATE_NO_WINDOW` from being forgotten in one converter and turning
-a batch run into a strobe light.
-
-This module is named `system` rather than `platform` because the old name
-shadowed the standard library module it needs to import.
-
-CREATE_NO_WINDOW / STARTUPINFO:
-https://docs.python.org/3/library/subprocess.html#subprocess.STARTUPINFO
-prod.keys search order follows nsz's own:
-https://github.com/nicoboss/nsz#requirements
-"""
+"""Folders, tool paths, and running an external tool."""
 
 from __future__ import annotations
 
 import codecs
 import os
-import platform
 import re
 import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 from aynthor.core.runtime import app_root, ensure_tools_extracted, is_frozen
 
-IS_WINDOWS = platform.system() == "Windows"
+IS_WINDOWS = sys.platform == "win32"
 
-# Tools end a progress update with a carriage return and a finished line with a
-# newline; both mean "this line is complete".
-_LINE_BREAK = re.compile(r"[\r\n]")
-_OUTPUT_CHUNK = 8192
 _tool_lock = threading.Lock()
 _tool_stop = threading.Event()
 _tool_process: subprocess.Popen | None = None
 
 
 def stop_running_tool() -> None:
-    """End the converter that is running now. Stop used to wait for it."""
+    """Stop the tool that is running now."""
     _tool_stop.set()
     with _tool_lock:
         process = _tool_process
@@ -53,28 +34,19 @@ def stop_running_tool() -> None:
 
 
 def clear_tool_stop() -> None:
-    """A new batch is allowed to run tools. The previous Stop does not stick."""
+    """Allow tools to run again after a stop."""
     _tool_stop.clear()
 
 
 def no_window_kwargs() -> dict:
-    """subprocess kwargs that keep a console window from appearing on Windows."""
+    """Keep Windows from opening a console window for each tool."""
     if not IS_WINDOWS:
         return {}
-    startupinfo = subprocess.STARTUPINFO()
-    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    return {
-        "startupinfo": startupinfo,
-        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
-    }
+    return {"creationflags": 0x08000000}      # CREATE_NO_WINDOW
 
 
 def app_data_dir() -> Path:
-    """Per-user writable folder, for tools and nsz's staged keys.
-
-    Used when the app lives somewhere the user cannot write to, such as
-    Program Files.
-    """
+    """A folder the user can always write to."""
     if IS_WINDOWS:
         base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
     else:
@@ -85,12 +57,7 @@ def app_data_dir() -> Path:
 
 
 def tools_dir() -> Path:
-    """The folder converter binaries are read from.
-
-    Order matters: a tools folder next to the app wins, because that is where a
-    portable copy on an SD card keeps its binaries and where the frozen build
-    extracts them. Only if that is empty do we fall back to the per-user folder.
-    """
+    """The `tools` folder next to the app, or the one in the user's profile."""
     if is_frozen():
         extracted = ensure_tools_extracted()
         if any(extracted.iterdir()):
@@ -107,8 +74,7 @@ def tools_dir() -> Path:
 
 
 def tool_path(name: str) -> Path:
-    """Path to a tool. Returns the expected location even when it is missing,
-    so callers can report *where* they looked."""
+    """Path of a tool, even if it isn't there."""
     tools = tools_dir()
     candidates = [tools / f"{name}.exe", tools / name] if IS_WINDOWS else [tools / name]
     for candidate in candidates:
@@ -118,7 +84,7 @@ def tool_path(name: str) -> Path:
 
 
 def find_prod_keys() -> Path | None:
-    """Locate the user's Switch keys. The app never ships them; see SECURITY.md."""
+    """The first prod.keys found in the usual places, or None."""
     for candidate in (
         app_root() / "prod.keys",
         Path.home() / ".switch" / "prod.keys",
@@ -137,87 +103,53 @@ def run_tool(
     env: dict[str, str] | None = None,
     on_output: Callable[[str], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a converter and return its result.
-
-    With `on_output`, stdout and stderr are merged and read one character at a
-    time. That looks wasteful, and it is deliberate: chdman, DolphinTool and
-    maxcso all draw their progress with carriage returns and no newline, so
-    line-buffered reading would deliver the entire run as a single line at the
-    very end and the progress bar would never move.
-    """
-    merged_env = os.environ.copy()
-    if env:
-        merged_env.update(env)
+    """Run a tool. With `on_output`, each line is passed on as it arrives."""
     command = [str(executable), *args]
     if _tool_stop.is_set():
         return subprocess.CompletedProcess(command, 1, "", "")
-
-    if on_output is None:
-        process = subprocess.Popen(
-            command,
-            cwd=str(cwd) if cwd else None,
-            env=merged_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **no_window_kwargs(),
-        )
-        _claim(process)
-        try:
-            stdout, stderr = process.communicate()
-        finally:
-            _release(process)
-        return subprocess.CompletedProcess(
-            command, process.returncode, stdout or "", stderr or "")
-
-    # Binary pipe, decoded here. `read1` returns whatever has arrived instead
-    # of blocking for a full buffer, which is what makes progress work: the
-    # tools redraw with a carriage return and never send a newline until the
-    # end, so a line-buffered read delivers the entire run in one go and the
-    # progress bar never moves. Reading one byte at a time also worked and was
-    # what this did first; this is the same behaviour without a syscall per
-    # character.
     process = subprocess.Popen(
         command,
-        cwd=str(cwd) if cwd else None,
-        env=merged_env,
+        cwd=cwd,
+        env={**os.environ, **(env or {})},
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE if on_output is None else subprocess.STDOUT,
         **no_window_kwargs(),
     )
     _claim(process)
-    assert process.stdout is not None
-
-    decoder = codecs.getincrementaldecoder("utf-8")("replace")
-    lines: list[str] = []
-    buffer = ""
-
-    def flush(text: str, *, final: bool = False) -> str:
-        nonlocal buffer
-        buffer += text
-        parts = _LINE_BREAK.split(buffer)
-        buffer = "" if final else parts.pop()
-        for part in parts:
-            if part:
-                lines.append(part)
-                on_output(part)
-        return buffer
-
     try:
-        while True:
-            chunk = process.stdout.read1(_OUTPUT_CHUNK)
-            if not chunk:
-                break
-            flush(decoder.decode(chunk))
-        flush(decoder.decode(b"", final=True), final=True)
+        if on_output is None:
+            out, err = process.communicate()
+            return subprocess.CompletedProcess(
+                command, process.returncode, _decode(out), _decode(err))
+        lines = _read_lines(process.stdout, on_output)
+        return subprocess.CompletedProcess(command, process.wait(), "\n".join(lines), "")
     finally:
         _release(process)
-        process.stdout.close()
-        if process.poll() is None:
-            process.wait()
-    return subprocess.CompletedProcess(command, process.wait(), "\n".join(lines), "")
+
+
+def _decode(output: bytes) -> str:
+    return output.decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def _read_lines(stream: Any, on_output: Callable[[str], None]) -> list[str]:
+    """Pass on each line and return them all.
+
+    `read1` returns what is there without waiting for more. Tools update their progress with
+    \\r, so reading by line would give everything at the end.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    lines: list[str] = []
+    rest = ""
+    with stream:
+        while chunk := stream.read1(8192):
+            *done, rest = re.split(r"[\r\n]", rest + decoder.decode(chunk))
+            for line in filter(None, done):
+                lines.append(line)
+                on_output(line)
+    if rest := rest + decoder.decode(b"", final=True):
+        lines.append(rest)
+        on_output(rest)
+    return lines
 
 
 def _claim(process: subprocess.Popen) -> None:

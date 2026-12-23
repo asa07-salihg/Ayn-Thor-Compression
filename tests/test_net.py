@@ -1,13 +1,4 @@
-"""The rules every download in this app goes through.
-
-This is the code that fetches executables which are then run on the user's
-machine. Transport is the weaker half of the guarantee (the checksums in the
-tool manifest are the stronger half), but it is the half that decides whether
-the bytes came from the host we asked, so each rule is tested here.
-
-No test opens a socket: the opener is replaced with a fake, which is what lets
-these run in CI with no network and no server.
-"""
+"""The rules for downloads. A fake opener stands in for the network."""
 
 from __future__ import annotations
 
@@ -55,8 +46,6 @@ def serve(monkeypatch):
     return _serve
 
 
-# ------------------------------------------------------------------- https
-
 @pytest.mark.parametrize("url", [
     "http://example.invalid/tool.exe",
     "ftp://example.invalid/tool.exe",
@@ -69,8 +58,7 @@ def test_a_url_that_is_not_https_is_refused_before_connecting(url, tmp_path):
 
 
 def test_a_redirect_that_leaves_https_is_refused():
-    """GitHub redirects release assets to a CDN, so redirects must be followed;
-    one that drops to http would hand the rest of the download to the network."""
+    """GitHub redirects downloads, so redirects can't be refused altogether."""
     handler = net._HttpsOnlyRedirects()
     with pytest.raises(net.NetworkError, match="leaves HTTPS"):
         handler.redirect_request(None, None, 302, "Found", {}, "http://elsewhere.invalid/x")
@@ -92,7 +80,6 @@ def test_a_redirect_that_stays_on_https_is_allowed(monkeypatch):
 
 
 def test_certificates_are_verified():
-    """It is the default; asserting it stops a refactor from turning it off."""
     import ssl
 
     context = ssl.create_default_context()
@@ -104,8 +91,6 @@ def test_the_user_agent_says_who_is_asking():
     assert "AynThorCompression" in net.USER_AGENT
     assert net.USER_AGENT.startswith("AynThorCompression/")
 
-
-# -------------------------------------------------------------- size limits
 
 def test_a_download_larger_than_the_cap_is_refused(serve, tmp_path):
     serve(b"x" * 2048, headers={})  # no Content-Length, so it streams past the cap
@@ -120,7 +105,6 @@ def test_a_declared_size_over_the_cap_is_refused_before_reading(serve, tmp_path)
 
 
 def test_a_refused_download_leaves_no_partial_file(serve, tmp_path):
-    """A truncated executable that looks present is worse than a missing one."""
     serve(b"x" * 4096, headers={})
     target = tmp_path / "out.bin"
     with pytest.raises(net.NetworkError):
@@ -141,8 +125,6 @@ def test_a_failed_download_leaves_no_partial_file(serve, tmp_path):
         net.download("https://example.invalid/x", target)
     assert not target.exists()
 
-
-# ---------------------------------------------------------------- behaviour
 
 def test_a_download_writes_exactly_what_was_sent(serve, tmp_path):
     payload = bytes(range(256)) * 40
@@ -178,8 +160,7 @@ def test_json_that_is_not_json_is_an_error(serve):
 
 
 def test_an_http_error_carries_its_status(serve):
-    """The number, not only the sentence: `core.tools.versions` reads it to tell
-    a rate limit apart from a repository that has moved."""
+    """`core.tools.versions` uses it to recognise a rate limit."""
     serve(urllib.error.HTTPError("https://example.invalid/api", 404, "Not Found", {}, None))
     with pytest.raises(net.NetworkError, match="404") as caught:
         net.fetch_json("https://example.invalid/api")

@@ -1,10 +1,7 @@
-"""A pretend Windows Portable Devices stack, for testing `core.device.wpd`.
+"""Fake Windows Portable Devices for testing `core.device.wpd`.
 
-The objects here are real C function tables built with ctypes, so the client
-calls them exactly as it calls Windows: through the table, by position, with
-the same pointer and string conventions. What is checked that a mock could not
-check: every argument crosses a real C call, every string the "device" hands
-out has to be freed by the client, and every object has to be released.
+The objects are real C function tables, so the client calls them the way it calls Windows.
+The fake also checks that every string and object it hands out is freed.
 """
 
 from __future__ import annotations
@@ -17,15 +14,14 @@ from dataclasses import dataclass, field
 from aynthor.core.device import com, wpd
 from aynthor.core.device.com import FUNCTYPE, GUID, HRESULT, PROPERTYKEY, PROPVARIANT
 
-E_NOTIMPL = com.E_NOTIMPL
+E_NOTIMPL = -2147467263            # 0x80004001
 E_FAIL = com.E_FAIL
 E_NOT_FOUND = -2147023728          # HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
 E_ACCESSDENIED = -2147024891       # 0x80070005
 
 
-# Function tables, copied from Microsoft's metadata (win32metadata, as generated
-# into the `windows` crate) and NOT from the module under test: the fake has to
-# disagree with the client whenever the client has a method in the wrong slot.
+# Copied from Microsoft's metadata (win32metadata) and not from the module under test, so a
+# method in the wrong slot fails.
 IUNKNOWN = ("QueryInterface", "AddRef", "Release")
 ISTREAM = ("Read", "Write", "Seek", "SetSize", "CopyTo", "Commit", "Revert",
            "LockRegion", "UnlockRegion", "Stat", "Clone")
@@ -78,7 +74,7 @@ def _k(prop: PROPERTYKEY) -> tuple[str, int]:
     return str(prop.fmtid).upper(), int(prop.pid)
 
 
-# Callee-side signatures. `this` comes first everywhere.
+# Signatures with `this` first.
 P = c_void_p
 SIGNATURES: dict[str, tuple] = {
     "QueryInterface": (HRESULT, P, P, P),
@@ -126,8 +122,9 @@ class _Obj(ctypes.Structure):
 
 
 class FakeCom:
-    """One fake COM object. `methods` maps a method name to a Python
-    function taking the same arguments as the C call minus `this`."""
+    """One COM object. `methods` maps a name to a Python function that takes the arguments
+    after `this`.
+    """
 
     def __init__(self, server: Server, interface: str, methods: dict) -> None:
         self.server = server
@@ -186,7 +183,7 @@ class Node:
 
 
 class Server:
-    """The fake: its devices, its allocator, and what went wrong."""
+    """The devices, the memory they handed out, and what went wrong."""
 
     def __init__(self) -> None:
         self.objects: dict[int, FakeCom] = {}
@@ -196,7 +193,6 @@ class Server:
         self.devices: dict[str, Device] = {}
         self._ids = itertools.count(1)
 
-    # -- runtime interface used by the client
     def create(self, clsid: str, iid: str) -> int:
         clsid = clsid.upper()
         if clsid == wpd.CLSID_PortableDeviceManager:
@@ -215,7 +211,6 @@ class Server:
         if self.strings.pop(address, None) is None:
             self.errors.append(f"freed memory that was never handed out: {address:#x}")
 
-    # -- helpers
     def string(self, text: str) -> int:
         buffer = ctypes.create_unicode_buffer(text)
         address = ctypes.addressof(buffer)
@@ -233,7 +228,6 @@ class Server:
         self.devices[device_id] = device
         return device
 
-    # -- the classes
     def _manager(self) -> FakeCom:
         def get_devices(ids, count):
             listed = list(self.devices)
@@ -357,7 +351,7 @@ class Server:
 
 
 class Device:
-    """One fake device: a tree of objects under "DEVICE"."""
+    """One device with a tree of objects under "DEVICE"."""
 
     def __init__(self, server: Server, device_id: str, name: str) -> None:
         self.server = server
@@ -370,7 +364,6 @@ class Device:
         self.commits = 0
         self.refuse_delete = False
 
-    # -- building the tree
     def storage(self, name: str, capacity: int) -> Node:
         node = Node(f"s{next(self._ids)}", "DEVICE", name,
                     wpd.WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT,
@@ -412,7 +405,6 @@ class Device:
             node = self.nodes[node.parent]
         return node
 
-    # -- the COM side
     def content(self) -> FakeCom:
         server = self.server
 

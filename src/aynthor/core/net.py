@@ -1,37 +1,11 @@
-"""The only place this app opens a network connection.
+"""All network access: HTTPS only, checked certificates, a timeout and a size limit.
 
-Two things reach the internet: the tool installer and the updater. Both
-fetch executables that are then run on the user's machine, so both need the
-same guarantees, and having one implementation is the only way to be sure
-they have them.
-
-What it enforces, and why each one is here rather than left to the default:
-
-* **HTTPS, including after a redirect.** urllib follows redirects happily
-  and will follow one from https to http, at which point the download is
-  whatever the network decided to hand back. A redirect that leaves HTTPS
-  is refused.
-* **Certificate verification, explicitly.** It is the default, and stating
-  it means a later refactor cannot quietly turn it off.
-* **A size cap.** A hostile or broken server can otherwise stream until the
-  disk fills. Nothing here is larger than a few hundred megabytes.
-* **A timeout on every request.** Without one a stalled connection hangs
-  the thread it is on for as long as the socket stays open.
-
-None of this replaces the checksums. Transport security says the bytes
-arrived unmodified from the host; the checksums in `core.tools.manifest`
-say they are the bytes we expected, which is the stronger claim and the one
-that matters if a release asset is ever replaced upstream.
-
-It uses urllib rather than requests so the application has one HTTP stack
-and one fewer dependency to keep current.
-
-https://docs.python.org/3/library/urllib.request.html
-https://docs.python.org/3/library/ssl.html#ssl-security
+The downloads get run, so the callers also check their SHA-256.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import ssl
 import urllib.error
@@ -42,26 +16,19 @@ from typing import Any
 
 from aynthor import PROJECT_URL, __version__
 
-# GitHub rejects requests with no user agent, and a request that says who it is
-# is easier for a project to see in its own logs than an anonymous one.
+# GitHub refuses requests without a user agent.
 USER_AGENT = f"AynThorCompression/{__version__} (+{PROJECT_URL})"
 
 DEFAULT_TIMEOUT = 30
 _CHUNK = 256 * 1024
 
-# Nothing this app downloads is anywhere near this. It exists so a server that
-# never stops sending cannot fill the disk.
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 
 
 class NetworkError(RuntimeError):
-    """A request that failed for a reason worth showing the user verbatim.
+    """A failed request, with a message that can be shown as it is.
 
-    `status` is the HTTP status when the server answered and the answer was the
-    problem, and None when the request never got that far. Callers use it to say
-    something more useful than the status line: `core.tools.versions` turns a
-    403 from GitHub into an explanation of the hourly rate limit rather than
-    leaving the user to guess what was forbidden.
+    `status` is the HTTP status, or None if there was no answer.
     """
 
     def __init__(self, message: str, status: int | None = None) -> None:
@@ -70,12 +37,7 @@ class NetworkError(RuntimeError):
 
 
 class _HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
-    """Follow redirects, but never off HTTPS.
-
-    Release assets on GitHub redirect to a CDN, so redirects have to be
-    followed. A redirect to http would hand the rest of the download to
-    whatever is on the network path.
-    """
+    """GitHub sends downloads to a CDN. Follow that, but never to plain http."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not newurl.lower().startswith("https://"):
@@ -85,8 +47,6 @@ class _HttpsOnlyRedirects(urllib.request.HTTPRedirectHandler):
 
 
 def _opener() -> urllib.request.OpenerDirector:
-    # create_default_context verifies certificates and checks the hostname.
-    # Both are the default; saying so keeps them from being dropped by accident.
     context = ssl.create_default_context()
     context.check_hostname = True
     context.verify_mode = ssl.CERT_REQUIRED
@@ -114,7 +74,7 @@ def _describe(exc: Exception) -> str:
 
 
 def fetch_json(url: str, timeout: int = DEFAULT_TIMEOUT) -> Any:
-    """GET a small JSON document. Raises NetworkError on any failure."""
+    """Fetch a JSON document."""
     try:
         with _opener().open(_request(url, "application/json"), timeout=timeout) as response:
             body = response.read(4 * 1024 * 1024)
@@ -138,12 +98,9 @@ def download(
     timeout: int = DEFAULT_TIMEOUT,
     max_bytes: int = MAX_DOWNLOAD_BYTES,
 ) -> Path:
-    """Stream a URL to a file. Removes a partial file if anything goes wrong.
+    """Save `url` to `destination`, and delete it again if the download fails.
 
-    `expected_size` only drives the progress callback; the size that is
-    enforced is `max_bytes`. A partial download is deleted rather than left
-    behind, because a truncated executable that looks present is worse than one
-    that is missing.
+    `expected_size` is only for the progress bar.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
     written = 0
@@ -190,3 +147,11 @@ def download(
     if on_progress:
         on_progress(100)
     return destination
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

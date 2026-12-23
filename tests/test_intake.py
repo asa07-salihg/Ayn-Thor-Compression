@@ -1,4 +1,4 @@
-"""Turning a dropped file into the queue rows the runner will see."""
+"""Turning added files into queue rows."""
 
 from __future__ import annotations
 
@@ -33,9 +33,7 @@ def test_a_zip_holding_an_iso_in_ps2_queues_a_chd_row(tmp_path: Path):
 
 
 def test_a_zip_in_fbneo_is_left_as_a_romset(tmp_path: Path):
-    """Even a zip that happens to contain an .iso is a romset, not a disc.
-    It is queued all the same, with nothing to do until it has somewhere
-    else to go; the batch skips it."""
+    """Even with an .iso inside."""
     archive = _zip(tmp_path / "ROMs" / "fbneo" / "kof97.zip",
                    {"kof97.iso": b"not really"})
     items, reason = queue_items_for(archive, FormatSettings())
@@ -47,8 +45,6 @@ def test_a_zip_in_fbneo_is_left_as_a_romset(tmp_path: Path):
 
 
 def test_a_finished_game_is_moved_once_there_is_a_card_to_put_it_on(tmp_path: Path):
-    """Refusing `Game.chd` at the door meant it could never be copied to a card
-    or a handheld. With a destination chosen it is a move."""
     game = tmp_path / "Downloads" / "Game.chd"
     game.parent.mkdir(parents=True)
     game.write_bytes(b"\0" * 64)
@@ -110,8 +106,6 @@ def test_a_zip_of_a_cartridge_rom_becomes_7z_in_a_game_folder(tmp_path: Path):
 
 
 def test_a_zip_with_no_rom_inside_is_left_as_it_is(tmp_path: Path):
-    """Wrapping readme.txt in a 7z nests an archive and, with delete-source,
-    throws away the zip. It is not an arcade romset either."""
     archive = _zip(tmp_path / "ROMs" / "snes" / "Mario.zip",
                    {"readme.txt": b"hi"})
     items, reason = queue_items_for(archive, FormatSettings())
@@ -122,8 +116,7 @@ def test_a_zip_with_no_rom_inside_is_left_as_it_is(tmp_path: Path):
 
 
 def test_an_unreadable_zip_in_snes_still_queues_as_7z(tmp_path: Path):
-    """Python's zipfile cannot open every zip 7za can. Treat it as the
-    cartridge archive the folder says it is, not as an arcade romset."""
+    """7-Zip can open some zips that Python can't."""
     archive = tmp_path / "ROMs" / "snes" / "Mario.zip"
     archive.parent.mkdir(parents=True)
     archive.write_bytes(b"not a zip")
@@ -135,8 +128,6 @@ def test_an_unreadable_zip_in_snes_still_queues_as_7z(tmp_path: Path):
 
 
 def test_a_zip_in_psx_with_no_disc_inside_is_not_queued_as_chd(tmp_path: Path):
-    """The folder is PlayStation, but chdman cannot read a zip. Skip rather
-    than queue a job that cannot run."""
     archive = _zip(tmp_path / "ROMs" / "psx" / "Empty.zip", {"readme.txt": b"hi"})
     items, reason = queue_items_for(archive, FormatSettings())
     assert items == []
@@ -145,8 +136,6 @@ def test_a_zip_in_psx_with_no_disc_inside_is_not_queued_as_chd(tmp_path: Path):
 
 
 def test_a_rar_holding_an_nsp_is_queued_as_nsz(tmp_path: Path, monkeypatch):
-    """Switch dumps often arrive as RAR. 7za cannot read those; the ROM
-    inside still has to become the queue row."""
     from aynthor.core.unpack import Member
 
     archive = tmp_path / "DANGANRONPA-V3-KILLING-HARMONY-ANNIVERSARY-EDITION-NSP.rar"
@@ -209,9 +198,7 @@ def test_four_discs_in_one_zip_share_the_game_name(tmp_path: Path):
 
 
 def test_an_archive_of_several_games_is_not_one_game(tmp_path: Path):
-    """Every member was named after the archive, so a compilation zip sent
-    three cartridges to one path: `SNES Favourites.7z/SNES Favourites.7z`.
-    Two of the three games were destroyed on the way."""
+    """They would all be written to the same file."""
     snes = tmp_path / "ROMs" / "snes"
     archive = _zip(snes / "SNES Favourites.zip", {
         "Super Mario World.sfc": b"a" * 64,
@@ -227,7 +214,6 @@ def test_an_archive_of_several_games_is_not_one_game(tmp_path: Path):
 
 
 def test_an_archive_of_one_game_is_still_one_folder(tmp_path: Path):
-    """The grouping rule that exists for a four-disc set still holds."""
     ps2 = tmp_path / "ROMs" / "ps2"
     archive = _zip(ps2 / "Final Fantasy VII.zip", {
         "Final Fantasy VII (Disc 1).cue": b"a" * 64,
@@ -242,8 +228,7 @@ def test_an_archive_of_one_game_is_still_one_folder(tmp_path: Path):
 
 
 def test_a_cia_stays_a_decrypt_when_games_go_to_a_card():
-    """The decrypted file keeps the .cia suffix. That must not turn the row
-    into a copy, or delete-source removes the dump and leaves it encrypted."""
+    """The decrypted file is a .cia too, so it looks like a copy."""
     from aynthor.core.intake import row_mode
 
     mode = row_mode(Path("Game.cia"), CompressionFormat.DEC_3DS, {},
@@ -254,9 +239,6 @@ def test_a_cia_stays_a_decrypt_when_games_go_to_a_card():
 def test_a_readable_rar_with_nothing_inside_does_not_blame_the_tool(
     tmp_path: Path, monkeypatch,
 ):
-    """The "install 7-Zip" message fired whenever nothing convertible was
-    found, so a RAR of cover art opened perfectly well and then told the user
-    to install a tool that was already working."""
     from aynthor.core import intake
 
     archive = tmp_path / "Extras.rar"

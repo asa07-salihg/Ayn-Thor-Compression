@@ -1,12 +1,4 @@
-"""The About box.
-
-An app that runs nine third-party tools owes the user a list of them and
-their licences somewhere reachable from inside the app, not only in a
-README they will never open. It is also where the version goes, which is
-the first thing anyone is asked for in a bug report.
-
-The full notice file: THIRD-PARTY-NOTICES.md.
-"""
+"""The About window: version, links, and the licences of the tools."""
 
 from __future__ import annotations
 
@@ -34,16 +26,12 @@ class AboutDialog(QDialog):
         layout.setSpacing(10)
 
         title = QLabel(f"Ayn Thor Compression {__version__}")
-        font = title.font()
-        font.setPointSizeF(font.pointSizeF() + 3)
-        font.setBold(True)
-        title.setFont(font)
+        title.setProperty("role", "title")
         layout.addWidget(title)
 
         summary = QLabel(
-            "A desktop front end for the ROM compression tools each emulator expects. "
-            "It converts nothing itself: every format is handled by the project that "
-            "defined it.<br><br>"
+            "Compresses your games and sends them to your handheld. The converting is done "
+            "by the programs below.<br><br>"
             f'<a href="{PROJECT_URL}">{PROJECT_URL}</a><br>'
             f'<a href="{SUPPORT_URL}">Buy me a coffee</a>'
         )
@@ -56,15 +44,14 @@ class AboutDialog(QDialog):
         credits.setWordWrap(True)
         credits.setOpenExternalLinks(True)
         credits.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-        credits.setProperty("role", "dim")
+        credits.setProperty("role", "second")
         layout.addWidget(credits)
 
         legal = QLabel(
-            "No ROMs, console keys or copyrighted game data are distributed with this "
-            "project. Switch support requires keys you dump from your own console."
+            "No games or keys are included. Switch games need the keys from your own Switch."
         )
         legal.setWordWrap(True)
-        legal.setProperty("role", "faint")
+        legal.setProperty("role", "third")
         layout.addWidget(legal)
 
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -78,4 +65,4 @@ class AboutDialog(QDialog):
             f'&nbsp;&nbsp;<a href="{spec.homepage}">{spec.label}</a> - {spec.license}'
             for spec in INSTALLABLE
         )
-        return f"<b>Built on</b><br>{rows}"
+        return f"<b>Programs</b><br>{rows}"

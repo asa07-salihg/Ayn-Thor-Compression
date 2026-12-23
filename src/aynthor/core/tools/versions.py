@@ -1,13 +1,4 @@
-"""Ask each converter's project whether the installed version is still current.
-
-Every tool ships with a checksum in `manifest`. The Tools window can also
-install a newer upstream build and remember its hash in `pins.json`. This
-module compares tags against that effective version.
-
-https://docs.github.com/en/rest/repos/repos#list-repository-tags
-Unauthenticated requests are rate limited to 60 an hour per address, and
-this makes one per tool, so a check costs about eight.
-"""
+"""Look for newer versions of the converters on GitHub."""
 
 from __future__ import annotations
 
@@ -17,19 +8,18 @@ from dataclasses import dataclass
 from enum import Enum
 
 from aynthor.core import net
+from aynthor.core.text import version_numbers
 from aynthor.core.tools.manifest import ToolSpec
+from aynthor.core.tools.pins import effective_version
 
 _GITHUB_REPO = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)")
-_NUMBERS = re.compile(r"\d+")
 
-# Enough to include the newest release of any project here; the API returns
-# tags newest first.
+# Newest first, so this is more than enough.
 _TAGS_PER_PAGE = 30
 
 RATE_LIMITED = (
-    "GitHub is rate limiting this address. Unauthenticated checks are capped at "
-    "60 an hour and clear on their own; the pinned version is unaffected."
-)
+    "GitHub only allows a limited number of checks per hour. Try again later. The installed "
+    "version keeps working.")
 
 
 class Status(str, Enum):
@@ -53,7 +43,7 @@ class VersionReport:
 
 
 def repository_of(spec: ToolSpec) -> str | None:
-    """The `owner/name` this tool is published from, if that is GitHub."""
+    """`owner/name` on GitHub, or None."""
     for candidate in (spec.url or "", spec.homepage):
         match = _GITHUB_REPO.match(candidate)
         if match:
@@ -61,27 +51,16 @@ def repository_of(spec: ToolSpec) -> str | None:
     return None
 
 
-def as_numbers(text: str) -> tuple[int, ...]:
-    """Comparable form of a version string.
-
-    Deliberately forgiving, because these are other people's tags: `v1.0.6.3`,
-    `26.02` and `namDHC v2.0 build` all have to work, and anything with no
-    numbers at all sorts lowest so it can never look newer than what is pinned.
-    """
-    return tuple(int(n) for n in _NUMBERS.findall(text.split("-")[0])) or (0,)
-
-
 def newer_tags(tags: Iterable[str], pinned: str) -> list[str]:
-    current = as_numbers(pinned)
-    return sorted({tag for tag in tags if as_numbers(tag) > current}, key=as_numbers)
+    current = version_numbers(pinned)
+    return sorted({tag for tag in tags if version_numbers(tag) > current}, key=version_numbers)
 
 
 def rewrite_version_url(url: str, pinned_version: str, tag: str) -> str:
-    """The download URL for `tag`, built by rewriting the pinned URL.
+    """The download URL for another version.
 
-    Upstream tags and path shapes differ (`26.03` vs `7z2603`, `v0.21.0` vs
-    `0.21.0`), so every spelling of the old and new version is tried, longest
-    first, until the URL changes.
+    Projects write versions in different ways, such as `26.03` and `7z2603`, so each
+    spelling is tried.
     """
     if not url:
         raise ValueError("No download URL to rewrite.")
@@ -131,14 +110,8 @@ def fetch_tags(repo: str, timeout: int = net.DEFAULT_TIMEOUT) -> list[str]:
 
 
 def _explain(exc: net.NetworkError) -> str:
-    """Say what a failed check actually means.
-
-    A check that fails is not a problem with the tool, and the raw status line
-    reads as if it were: "returned 403 Forbidden" against a public repository
-    invites the user to go looking for a permission they do not need. In
-    practice a 403 or 429 here is GitHub's hourly limit on requests from one
-    address, which nine tools can reach after a few rounds of clicking, and
-    which clears on its own.
+    """A readable message for a failed check. GitHub answers 403 when there were too many
+    requests from one address.
     """
     if exc.status in (403, 429):
         return RATE_LIMITED
@@ -155,16 +128,12 @@ def check_one(spec: ToolSpec, timeout: int = net.DEFAULT_TIMEOUT) -> VersionRepo
         return VersionReport(spec, Status.MANUAL,
                              detail=f"not published through GitHub; see {spec.homepage}")
 
-    from aynthor.core.tools.pins import effective_version
-
-    current = effective_version(spec)
-
     try:
         tags = fetch_tags(repo, timeout)
     except net.NetworkError as exc:
         return VersionReport(spec, Status.UNKNOWN, detail=_explain(exc))
 
-    newer = newer_tags(tags, current)
+    newer = newer_tags(tags, effective_version(spec))
     if not newer:
         return VersionReport(spec, Status.CURRENT)
     return VersionReport(spec, Status.BEHIND, latest=newer[-1],
@@ -176,12 +145,9 @@ def check_all(
     on_report: Callable[[VersionReport], None] | None = None,
     timeout: int = net.DEFAULT_TIMEOUT,
 ) -> list[VersionReport]:
-    """Check every tool, reporting each as it arrives so a slow network still
-    fills the window row by row.
+    """Check all tools and report each one as it's done.
 
-    Once GitHub has said it is rate limiting this address, the remaining tools
-    are reported without asking: the answer would be the same refusal, and nine
-    more round trips to collect it makes the window sit there for no reason.
+    After GitHub's rate limit the rest aren't asked.
     """
     reports: list[VersionReport] = []
     limited = False

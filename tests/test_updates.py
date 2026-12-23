@@ -1,10 +1,4 @@
-"""Version comparison and checksum handling for the self-updater.
-
-This is the code that decides whether to replace the running executable, so the
-parts that can be tested without a network are tested hard: a tag that does not
-parse must never look newer than what is installed, and a checksum file that
-does not name the asset must be an error rather than a silent pass.
-"""
+"""Comparing versions and checking the downloaded update."""
 
 from __future__ import annotations
 
@@ -16,18 +10,7 @@ import pytest
 from aynthor.core import updates
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [("1.0.0", (1, 0, 0)), ("v1.0.0", (1, 0, 0)), ("v1.2", (1, 2)),
-     ("2.0.0-beta.1", (2, 0, 0)), ("v10.0.1", (10, 0, 1))],
-)
-def test_parse_version(text, expected):
-    assert updates.parse_version(text) == expected
-
-
 def test_an_unparseable_tag_never_looks_newer():
-    """A release named "nightly" must not trigger an update."""
-    assert updates.parse_version("nightly") == (0,)
     assert updates.is_newer("nightly", "1.0.0") is False
 
 
@@ -42,11 +25,8 @@ def test_is_newer(candidate, current, newer):
 
 
 def test_double_digit_versions_compare_numerically():
-    """String comparison would put 1.9.0 above 1.10.0."""
     assert updates.is_newer("1.10.0", "1.9.0") is True
 
-
-# --------------------------------------------------------------- checksums
 
 CHECKSUMS = (
     "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  "
@@ -71,15 +51,12 @@ def test_a_leading_star_from_binary_mode_is_ignored():
 
 
 def test_a_hash_that_is_not_a_sha256_is_refused():
-    """It could never match a real digest, so accepting it only turned a
-    malformed checksum file into a confusing mismatch."""
     with pytest.raises(updates.UpdateError, match="not a SHA-256"):
         updates._expected_digest("abc123  AynThorCompression.exe\n",
                                  "AynThorCompression.exe")
 
 
 def test_the_asset_listed_twice_with_different_hashes_is_refused():
-    """Taking the first silently picks one of two answers."""
     text = f"{DIGEST}  AynThorCompression.exe\n{OTHER}  AynThorCompression.exe\n"
     with pytest.raises(updates.UpdateError, match="more than once"):
         updates._expected_digest(text, "AynThorCompression.exe")
@@ -94,17 +71,6 @@ def test_a_missing_asset_is_an_error_not_a_pass():
     with pytest.raises(updates.UpdateError, match="not listed"):
         updates._expected_digest(CHECKSUMS, "SomethingElse.exe")
 
-
-def test_sha256_of_a_file(tmp_path: Path):
-    import hashlib
-
-    blob = tmp_path / "blob"
-    payload = b"y" * (1024 * 1024 + 3)  # crosses the read chunk boundary
-    blob.write_bytes(payload)
-    assert updates._sha256(blob) == hashlib.sha256(payload).hexdigest()
-
-
-# ------------------------------------------------------------ release parsing
 
 def release_payload(**overrides) -> dict:
     payload = {
@@ -123,7 +89,7 @@ def release_payload(**overrides) -> dict:
 
 
 def parse(payload: dict) -> updates.Release:
-    """Build a Release the way fetch_latest does, without the network."""
+    """Build a Release the way `fetch_latest` does."""
     assets = {a["name"]: a for a in payload.get("assets", [])}
     exe, sums = assets.get("AynThorCompression.exe"), assets.get("SHA256SUMS.txt")
     tag = payload.get("tag_name", "")
@@ -141,7 +107,6 @@ def test_a_complete_release_is_installable():
 
 
 def test_a_release_without_a_checksum_file_is_not_installable():
-    """Without it there is nothing to verify the download against."""
     payload = release_payload()
     payload["assets"] = [a for a in payload["assets"] if a["name"] != "SHA256SUMS.txt"]
     assert parse(payload).is_installable is False
@@ -166,11 +131,7 @@ def test_the_payload_shape_this_suite_assumes_is_json_serialisable():
     json.dumps(release_payload())
 
 
-# ------------------------------------------- the writer and the reader agree
-
 def test_the_checksum_file_the_build_writes_is_the_one_the_updater_reads(tmp_path: Path):
-    """These two are the whole verification chain, and they live in different
-    files. If the format drifts, an update silently becomes uninstallable."""
     import hashlib
     import importlib.util
 
@@ -196,7 +157,6 @@ def test_the_checksum_file_the_build_writes_is_the_one_the_updater_reads(tmp_pat
 
 
 def test_the_checksum_file_names_the_asset_without_a_directory(tmp_path: Path):
-    """A path in there breaks `sha256sum -c` and the updater's lookup alike."""
     import importlib.util
 
     from aynthor import CHECKSUM_ASSET, RELEASE_ASSET
@@ -219,13 +179,28 @@ def test_the_checksum_file_names_the_asset_without_a_directory(tmp_path: Path):
     assert "/" not in line and "\\" not in line
 
 
-# ------------------------------------- the swap script is a batch file
+def test_the_release_notes_are_the_changelog_of_that_version_only():
+    import importlib.util
+
+    from aynthor import __version__
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "build_exe_notes", root / "packaging" / "build_exe.py")
+    build_exe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_exe)
+
+    notes = build_exe.release_notes("1.6.0")
+    assert notes.startswith("- **Tools > Check for updates")
+    assert "\n## " not in notes
+    assert build_exe.release_notes(__version__)
+    with pytest.raises(SystemExit):
+        build_exe.release_notes("0.0.0")
+
 
 @pytest.mark.parametrize("bad", ['"', "\r", "\n"])
 def test_a_path_batch_cannot_carry_is_refused(bad, tmp_path, monkeypatch):
-    """`%` is legal in a Windows folder name and is variable expansion to cmd,
-    so an install under `C:\\%Games%\\` set TARGET to something else entirely
-    and the script moved the wrong file, or nothing."""
+    """The swap is done by a batch file, where `%` starts a variable."""
     import sys
 
     from aynthor.core import runtime
@@ -241,7 +216,6 @@ def test_a_path_batch_cannot_carry_is_refused(bad, tmp_path, monkeypatch):
 
 
 def test_an_ordinary_path_is_not_refused(tmp_path, monkeypatch):
-    """The guard must not stop a normal install from updating."""
     import sys
 
     monkeypatch.setattr(updates, "is_frozen", lambda: True)

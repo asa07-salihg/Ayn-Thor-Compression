@@ -1,26 +1,6 @@
-"""Look inside a ZIP, 7z or RAR, and open it for the length of one conversion.
+"""Look inside zip, 7z and RAR files and unpack them.
 
-A lot of disc images arrive zipped. Adding `Game.zip` that holds `Game.iso`
-used to queue "compress to 7z", which would have put an ISO inside a zip
-inside a 7z: three containers, and an emulator reads none of them. What the
-user meant was "here is the ISO, do to it what you do to ISOs". So the
-archive is listed when it is added, the ROM inside decides the platform and
-the format, and at run time the archive is unpacked into a scratch folder,
-the converter is handed the extracted file, and the scratch folder is
-removed afterwards.
-
-`.zip` is read with the standard library, which costs a central-directory
-read and nothing else, so every zip that is added can be peeked. `.7z` and
-`.rar` need 7-Zip. The extras `7za` the app installs can list a 7z but not
-a RAR, so RAR listing uses the full `7z.exe` (tools/ or a 7-Zip install).
-A `.7z` is only peeked when the folder already says the platform does not
-want a 7z (`psx/Game.7z`, not `snes/Game.7z`). Arcade romsets stay
-romsets and are never peeked, except RAR, which is never a romset format.
-
-7-Zip `l -slt` output, one `Key = Value` block per entry:
-https://documentation.help/7-Zip/list.htm
-Why member names are checked before extraction:
-https://cwe.mitre.org/data/definitions/22.html
+zip files are read by Python. 7z needs 7za, and RAR needs the full 7z.exe.
 """
 
 from __future__ import annotations
@@ -38,50 +18,31 @@ from pathlib import Path, PurePosixPath
 
 from aynthor.core.converters.base import missing_tool, parse_progress
 from aynthor.core.formats import known_extensions
+from aynthor.core.sheets import SHEET_EXTS
 from aynthor.core.system import run_tool, tool_path
-
-
-def _remove_tree(path: Path) -> None:
-    """Delete a scratch folder, including files 7-Zip restored as read-only."""
-
-    def _writable(_func, name, _exc) -> None:
-        with suppress(OSError):
-            os.chmod(name, stat.S_IWRITE)
-            _func(name)
-
-    shutil.rmtree(path, onerror=_writable)
+from aynthor.core.text import human_size, leads_outside
 
 ARCHIVE_EXTENSIONS = frozenset({".zip", ".7z", ".rar"})
 
-# Romsets. A zip in one of these folders is the game, not a wrapper around one.
+# In these folders the zip is the game.
 _ARCADE_PLATFORMS = frozenset({"fbneo", "mame", "arcade"})
 
-# Track data is never queued on its own: MAME romsets are full of `.bin`
-# files, and treating one as a PlayStation dump would have turned every arcade
-# zip into a CHD row. When a cue sheet or GDI is present it is the sheet that
-# gets the row, and chdman finds the tracks from it.
+# Tracks. Only the cue or GDI gets a row.
 _NEEDS_SHEET = frozenset({".bin", ".img"})
 
-# A dump that ships both a cue/GDI and an ISO of the same disc. The sheet
-# is the one chdman should read; converting the ISO as well would write the
-# same game twice.
-_SHEET_EXTS = frozenset({".cue", ".gdi"})
+# Skipped if there is a sheet with the same name, or the game would be converted twice.
 _REDUNDANT_WITH_SHEET = frozenset({".iso"})
+_TRACK_EXTS = _NEEDS_SHEET | {".raw", ".wav"}
 
-# Left in place after extraction, so 7-Zip's own traversal protection can be
-# checked rather than trusted. Same rule the tool installer applies.
-_UNSAFE_PARTS = frozenset({"..", ""})
-
-# Room to leave on the disk after unpacking. An extraction that fills the drive
-# to the last byte leaves the converter nowhere to write its output.
+# Space to leave free after unpacking.
 _HEADROOM = 256 * 1024 * 1024
 
-# Strip noise so `Ys X_ Nordics….nsp` still matches `Ys X Nordics….nsp`.
+# So `Ys X_ Nordics` still matches `Ys X Nordics`.
 _NAME_KEY = re.compile(r"[^a-z0-9]+")
 
 
 class UnpackError(Exception):
-    """The archive cannot be opened, or must not be."""
+    """The archive can't be opened or isn't safe to unpack."""
 
 
 @dataclass(frozen=True)
@@ -95,14 +56,10 @@ def is_archive(path: Path) -> bool:
 
 
 def should_peek(path: Path, platform: str = "") -> bool:
-    """Whether to look inside this archive for a ROM to convert.
+    """Whether to list this archive when it's added.
 
-    Arcade romsets stay romsets. A `.zip` anywhere else is cheap to list, so
-    it is always opened: that is how `Game.zip` holding `Game.iso` becomes a
-    CHD row instead of a 7z of a zip of an ISO. A `.rar` is never a destination
-    format, so it is always opened. A `.7z` needs 7za, so it is only listed
-    when the folder already says the platform does not want a 7z
-    (`psx/Game.7z`, not `snes/Game.7z` and not a download with no platform).
+    A zip outside the arcade folders and any RAR, yes. A 7z only in a folder like psx,
+    because for cartridges the 7z is the finished file.
     """
     if not is_archive(path):
         return False
@@ -127,13 +84,7 @@ def should_peek(path: Path, platform: str = "") -> bool:
 
 
 def list_members(archive: Path) -> list[Member] | None:
-    """What the archive holds, or None when it cannot be read.
-
-    None rather than an exception because the caller is deciding how to queue
-    a file the user just dropped, and "treat it as the archive it is" is the
-    right answer to a zip the library cannot open or a 7z with no 7za
-    installed.
-    """
+    """Files in the archive, or None if it can't be read."""
     ext = archive.suffix.lower()
     try:
         if ext == ".zip":
@@ -148,17 +99,10 @@ def list_members(archive: Path) -> list[Member] | None:
 
 
 def rom_members(members: list[Member]) -> list[str]:
-    """The files inside worth queueing, one row each.
+    """The files that get a row.
 
-    Any file with an extension the app converts, with two exclusions. A `.bin`
-    or `.img` counts only when a cue sheet or GDI is present, and then it is
-    the sheet that is queued: chdman reads the sheet and finds the tracks
-    itself. A nested archive is skipped; one level of unpacking is the feature,
-    two is a puzzle.
-
-    A zip that holds four disc images therefore becomes four rows. When the
-    same disc is present both as a cue sheet and as an ISO, only the sheet
-    is kept, so the user does not convert the game twice.
+    With a cue or GDI in the archive, its tracks and an ISO of the same disc are left out.
+    Archives inside archives are ignored.
     """
     exts = (known_extensions() - ARCHIVE_EXTENSIONS) - _NEEDS_SHEET
     files = [
@@ -169,7 +113,7 @@ def rom_members(members: list[Member]) -> list[str]:
     sheets = {
         (path.parent, path.stem.lower())
         for path in files
-        if path.suffix.lower() in _SHEET_EXTS
+        if path.suffix.lower() in SHEET_EXTS
     }
     chosen: list[str] = []
     for path in files:
@@ -182,28 +126,34 @@ def rom_members(members: list[Member]) -> list[str]:
     return sorted(chosen)
 
 
+def member_size(members: list[Member], name: str) -> int:
+    """Unpacked size of a ROM in an archive, with its tracks if it's a cue sheet.
+
+    The sheet can't be read before it's unpacked, so tracks are found by their folder and name.
+    """
+    wanted = PurePosixPath(name)
+    size = sum(member.size for member in members if member.name.replace("\\", "/") == name)
+    if wanted.suffix.lower() not in SHEET_EXTS:
+        return size
+    near = [(PurePosixPath(member.name.replace("\\", "/")), member.size) for member in members]
+    near = [(path, length) for path, length in near if path.parent == wanted.parent]
+    only_sheet = sum(path.suffix.lower() in SHEET_EXTS for path, _length in near) == 1
+    return size + sum(
+        length for path, length in near
+        if path.suffix.lower() in _TRACK_EXTS
+        and (only_sheet or path.stem.casefold().startswith(wanted.stem.casefold())))
+
+
 def rom_files(files: Iterable[Path]) -> list[Path]:
-    """The same selection as `rom_members`, for files found by scanning a folder.
+    """The same for files found on disk.
 
-    Why
-        Add folder took every extension the app knows, so the standard
-        PlayStation dump (one `.cue` beside `Game (Track 01..03).bin`) came
-        in as four rows. Three of them ran `chdman createcd` on a raw track,
-        and all four wanted to write `Game.chd`: whichever finished last won
-        and the other three were destroyed on the way. `rom_members` has had
-        the rule for archives since the start; a folder needs it too.
-
-        The rule is per directory rather than per stem, because a cue sheet
-        almost never shares its name with its tracks. A folder holding a
-        sheet is a disc dump and the sheet is the row; chdman reads the
-        tracks from it. A folder with no sheet keeps its `.bin` files,
-        because that is also the Mega Drive cartridge extension and
-        `megadrive/Sonic.bin` is a ROM in its own right.
+    In a folder with a cue sheet the .bin files are tracks. In any other folder they are
+    kept, because Mega Drive cartridges use .bin too.
     """
     paths = list(files)
-    sheet_dirs = {p.parent for p in paths if p.suffix.lower() in _SHEET_EXTS}
+    sheet_dirs = {p.parent for p in paths if p.suffix.lower() in SHEET_EXTS}
     sheet_stems = {
-        (p.parent, p.stem.lower()) for p in paths if p.suffix.lower() in _SHEET_EXTS
+        (p.parent, p.stem.lower()) for p in paths if p.suffix.lower() in SHEET_EXTS
     }
     chosen: list[Path] = []
     for path in paths:
@@ -217,12 +167,7 @@ def rom_files(files: Iterable[Path]) -> list[Path]:
 
 
 class ArchiveScratch:
-    """One extraction of an archive, shared by every member that will run.
-
-    A zip of four discs used to be unpacked four times, once per row. The
-    runner keeps this until the last member of that archive has finished,
-    then deletes the scratch folder.
-    """
+    """One unpacked archive, shared by all jobs that need it."""
 
     def __init__(
         self,
@@ -239,11 +184,10 @@ class ArchiveScratch:
             raise
 
     def path_for(self, member: str) -> Path:
-        """The extracted file for `member`.
+        """The unpacked file for `member`.
 
-        7-Zip listing and the folder Windows actually creates can disagree
-        (code page, stripped characters). Exact path first, then unique
-        basename, then a fuzzy name key, then size from the listing.
+        Names can come out differently after unpacking, so this also compares the plain
+        name, a simplified name and the size.
         """
         found = _resolve_extracted(self.root, member, self._listed)
         if found is not None:
@@ -263,21 +207,27 @@ class ArchiveScratch:
         _remove_tree(self.root)
 
 
+def _remove_tree(path: Path) -> None:
+    """Delete a folder, including read-only files."""
+
+    def _writable(_func, name, _exc) -> None:
+        with suppress(OSError):
+            os.chmod(name, stat.S_IWRITE)
+            _func(name)
+
+    shutil.rmtree(path, onerror=_writable)
+
+
 @contextmanager
 def unpacked(
     archive: Path,
     member: str,
     on_progress: Callable[[int], None] | None = None,
 ) -> Iterator[Path]:
-    """Extract the archive and yield the member's path, cleaning up afterwards.
+    """Unpack the archive, yield the file, and clean up afterwards.
 
-    The whole archive is extracted, not the one member, because a cue sheet is
-    useless without the tracks beside it and the converter is the only thing
-    that knows which files it will read.
-
-    The scratch folder goes beside the archive, on the same drive: a 4 GB ISO
-    unpacked into `%TEMP%` on a small C: fills it. When that folder is not
-    writable (a read-only card) the system temp folder is used instead.
+    Everything is unpacked, because a cue sheet needs its tracks. The folder is next to the
+    archive, since the system drive may be too small.
     """
     scratch = ArchiveScratch(archive, on_progress)
     try:
@@ -291,8 +241,7 @@ def extract_all(
     into: Path,
     on_progress: Callable[[int], None] | None = None,
 ) -> list[Member]:
-    """Unpack everything into `into`, refusing anything that would escape it
-    or would not fit on the disk. Returns the listed members."""
+    """Unpack all files into `into` and return the list of them."""
     members = list_members(archive)
     if members is None:
         raise UnpackError(f"Cannot read {archive.name}.")
@@ -302,8 +251,8 @@ def extract_all(
     free = shutil.disk_usage(into).free
     if declared + _HEADROOM > free:
         raise UnpackError(
-            f"{archive.name} unpacks to {declared / 1e9:.1f} GB and only "
-            f"{free / 1e9:.1f} GB is free next to it.")
+            f"{archive.name} unpacks to {human_size(declared)} and only "
+            f"{human_size(free)} is free next to it.")
 
     if archive.suffix.lower() == ".zip":
         _extract_zip(archive, into, declared, on_progress)
@@ -327,28 +276,17 @@ def extract_member_to(
     destination: Path,
     on_progress: Callable[[int], None] | None = None,
 ) -> None:
-    """Extract one member straight to `destination`, with no sibling unpack folder.
-
-    Move used to unpack the whole RAR into `.aynthor-unpack-*` next to the
-    card, then copy the NSP into the game folder. That doubled both time and
-    free space for a 14 GB title. A Move only needs the one file, written once.
-    """
+    """Unpack one file straight to `destination`."""
     _check_member_name(member)
     listed = list_members(archive)
     if listed is None:
         raise UnpackError(f"Cannot read {archive.name}.")
     wanted = member.replace("\\", "/")
-    meta = next(
-        (m for m in listed if m.name.replace("\\", "/") == wanted
-         or Path(m.name).name == Path(wanted).name),
-        None,
-    )
-    size = meta.size if meta is not None else 0
+    size = _declared_size(listed, wanted)
     destination.parent.mkdir(parents=True, exist_ok=True)
     _require_space(destination.parent, size, Path(member).name)
 
-    # Stage beside the destination so the final step is a same-volume rename,
-    # then delete the empty staging dir. Peak disk use is one copy of the file.
+    # On the same drive, so the last step is only a rename.
     staging = Path(tempfile.mkdtemp(prefix=".aynthor-member-", dir=destination.parent))
     try:
         if archive.suffix.lower() == ".zip":
@@ -367,11 +305,8 @@ def extract_member_to(
         if destination.exists():
             destination.unlink()
         os.replace(found, destination)
-        # 7-Zip and the zip reader restore the timestamp the archive recorded,
-        # which can be years old. The runner proves an output belongs to this
-        # run by its mtime before it will delete a source, so an archived
-        # timestamp made delete-source silently never fire on a Move out of an
-        # archive. This file was written now, and should say so.
+        # Set the time to now. An old date from the archive would make the batch think it
+        # didn't write this file.
         with suppress(OSError):
             os.utime(destination, None)
         if on_progress:
@@ -384,23 +319,19 @@ _TITLE_ID_IN_NAME = re.compile(r"\[([0-9A-Fa-f]{16})\]")
 
 
 def _require_space(folder: Path, needed: int, what: str) -> None:
-    """Refuse before writing, rather than filling the card and finding out."""
+    """Raise UnpackError if there isn't enough space."""
     if needed <= 0:
         return
     free = shutil.disk_usage(folder).free
     if needed + _HEADROOM > free:
         raise UnpackError(
-            f"{what} needs {needed / 1e9:.1f} GB and only "
-            f"{free / 1e9:.1f} GB is free next to it.")
+            f"{what} needs {human_size(needed)} and only "
+            f"{human_size(free)} is free next to it.")
 
 
 def _safe_7z_mask(member: str) -> str | None:
-    """A 7-Zip include mask that will not be eaten by `[]` wildcards.
-
-    Switch dumps are named `Game [0100BAC01E57E800][v0].nsp`, and some 7-Zip
-    builds read `[0100…]` in that name as a character class and match zero
-    files. A unique title-id fragment with `*` is safe and still selects one
-    file, because a title id appears once in an archive.
+    """Some 7-Zip versions read `[0100BAC01E57E800]` as a wildcard, so search for the title id
+    instead.
     """
     name = Path(member.replace("\\", "/")).name
     match = _TITLE_ID_IN_NAME.search(name)
@@ -412,14 +343,7 @@ def _safe_7z_mask(member: str) -> str | None:
 
 
 def _member_masks(member: str) -> list[str]:
-    """What to ask 7-Zip for, most precise first.
-
-    The full path inside the archive comes first, because that is the one
-    answer that cannot select the wrong file: an archive laid out as
-    `Disc 1/Game.iso` and `Disc 2/Game.iso` has two members with the same
-    name. The title-id fragment is the fallback for the builds that cannot
-    read a bracketed name.
-    """
+    """What to ask 7-Zip for. The full path is first, as only that is always unique."""
     normalised = member.replace("\\", "/")
     masks = [normalised]
     fallback = _safe_7z_mask(normalised)
@@ -436,23 +360,13 @@ def _extract_7z_member(
     tool: Path | None = None,
     listed: list[Member] | None = None,
 ) -> None:
-    """Extract one member via 7-Zip, falling back to the whole archive.
-
-    Masks are passed through `-i!`, 7-Zip's include switch, rather than as a
-    bare positional argument: a member called `-o.iso` on a command line is a
-    switch and not a name, and 7-Zip answers `Multiple instances for switch`
-    and exit 7. That is the same hazard `core.jobs` makes every converter
-    path absolute to avoid, reintroduced by putting a bare relative name back
-    on the argv.
-    """
+    """Unpack one file with 7-Zip, or everything if that doesn't work."""
     for mask in _member_masks(member):
         _extract_7z(
             archive, into, on_progress, tool=tool, member=mask, recursive=True)
         if any(path.is_file() for path in into.rglob("*")):
             return
-    # Fall back: unpack the whole archive into staging, then resolve. The
-    # caller only checked there was room for the one member, so a 40 GB
-    # multi-dump set would have filled the card before anything said so.
+    # Until now only the one file was checked.
     _require_space(into, sum(m.size for m in listed or []), archive.name)
     _extract_7z(archive, into, on_progress, tool=tool)
 
@@ -469,10 +383,7 @@ def _extract_zip_member(
         info = next(
             (e for e in entries if e.filename.replace("\\", "/") == member), None)
         if info is None:
-            # Only when it picks out one file. Matching on the basename and
-            # taking the first hit returned `Disc 1/Game.iso` for a request
-            # for `Disc 2/Game.iso`, so a two-disc zip wrote disc one twice
-            # and reported both rows as done.
+            # Two discs can have the same file name, so it has to be the only match.
             wanted = Path(member).name
             by_name = [
                 e for e in entries
@@ -494,59 +405,39 @@ def _extract_zip_member(
         on_progress(100 if size else 99)
 
 
+def _declared_size(listed: list[Member], name: str) -> int:
+    """Unpacked size of a file, or 0. Two discs can share a file name, so the path counts."""
+    exact = [m.size for m in listed if m.name.replace("\\", "/") == name]
+    by_name = [m.size for m in listed if Path(m.name).name == Path(name).name]
+    return exact[0] if exact else by_name[0] if len(by_name) == 1 else 0
+
+
 def _name_key(name: str) -> str:
     return _NAME_KEY.sub("", Path(name).stem.casefold())
 
 
-def _resolve_extracted(
-    root: Path, member: str, listed: list[Member],
-) -> Path | None:
-    normalised = member.replace("\\", "/")
-    exact = root / Path(*PurePosixPath(normalised).parts)
+def _resolve_extracted(root: Path, member: str, listed: list[Member]) -> Path | None:
+    """The unpacked file for `member`. 7-Zip sometimes writes another name than it lists, so
+    look for one file with the same name, then a similar name, then the same size.
+    """
+    wanted = PurePosixPath(member.replace("\\", "/"))
+    exact = root / wanted
     if exact.is_file():
         return exact
 
-    wanted = PurePosixPath(normalised)
     files = [path for path in root.rglob("*") if path.is_file()]
-    by_name = [path for path in files if path.name == wanted.name]
-    if len(by_name) == 1:
-        return by_name[0]
-
-    key = _name_key(wanted.name)
-    suffix = wanted.suffix.casefold()
-    by_key = [
-        path for path in files
-        if path.suffix.casefold() == suffix and _name_key(path.name) == key
-    ]
-    if len(by_key) == 1:
-        return by_key[0]
-
-    expected = next(
-        (m.size for m in listed
-         if m.name.replace("\\", "/") == normalised
-         or Path(m.name).name == wanted.name),
-        None,
-    )
-    if expected:
-        by_size = [
-            path for path in files
-            if path.suffix.casefold() == suffix and path.stat().st_size == expected
-        ]
-        if len(by_size) == 1:
-            return by_size[0]
-
-    if len(by_name) > 1 and len(wanted.parts) > 1:
-        tail = wanted.as_posix()
-        scored = [
-            path for path in by_name
-            if path.relative_to(root).as_posix().endswith(tail)
-        ]
-        if len(scored) == 1:
-            return scored[0]
+    same_type = [path for path in files if path.suffix.casefold() == wanted.suffix.casefold()]
+    size = _declared_size(listed, wanted.as_posix())
+    for matches in (
+        [path for path in files if path.name == wanted.name],
+        [path for path in files if path.as_posix().endswith(f"/{wanted}")],
+        [path for path in same_type if _name_key(path.name) == _name_key(wanted.name)],
+        [path for path in same_type if size and path.stat().st_size == size],
+    ):
+        if len(matches) == 1:
+            return matches[0]
     return None
 
-
-# ------------------------------------------------------------------------ zip
 
 def _list_zip(archive: Path) -> list[Member]:
     with zipfile.ZipFile(archive) as opened:
@@ -571,11 +462,9 @@ def _extract_zip(archive: Path, into: Path, total: int,
                         last = pct
                         on_progress(pct)
     except NotImplementedError:
-        # Deflate64, which Windows uses for zips over about 2 GB.
+        # Deflate64. Windows uses it for zips over 2 GB.
         _extract_7z(archive, into, on_progress)
 
-
-# ------------------------------------------------------------------------- 7z
 
 def _list_7z(archive: Path, tool: Path | None = None) -> list[Member]:
     seven = tool if tool is not None else tool_path("7za")
@@ -588,15 +477,13 @@ def _list_7z(archive: Path, tool: Path | None = None) -> list[Member]:
 
 
 def _parse_7z_listing(text: str) -> list[Member]:
-    """`l -slt` prints one blank-line-separated block per entry, each a set of
-    `Key = Value` lines. Folders carry `D` in their attributes."""
+    """Read the output of `7z l -slt`. Folders have a `D` in their attributes."""
     members: list[Member] = []
     block: dict[str, str] = {}
 
     def flush() -> None:
         name = block.get("Path")
-        # Windows attributes come first (`A`, `RA`, `D`), followed on archives
-        # made elsewhere by a space and the POSIX mode (`D_ drwxr-xr-x`).
+        # Can be `A`, `RA`, `D`, or `D_ drwxr-xr-x` for archives from other systems.
         attributes = block.get("Attributes", "").split(" ")[0]
         if name and "D" not in attributes:
             try:
@@ -638,17 +525,16 @@ def _extract_7z(
     if recursive:
         args.append("-r")
     if member:
-        # `-i!` rather than a positional: a name that begins with a dash is a
-        # switch to 7-Zip, and the whole command is refused.
+        # `-i!`, because a name that starts with a dash would be read as an option.
         args.append(f"-i!{member}")
-    # Exit code 1 is "warning" (e.g. locked file skipped); 2+ is fatal.
+    # 1 is only a warning.
     result = run_tool(seven, args, on_output=emit)
     if result.returncode > 1:
         raise UnpackError((result.stderr or result.stdout or "7za failed").strip())
 
 
 def _rar_tool() -> Path:
-    """7za cannot open RAR. The full 7z.exe can, from tools/ or a 7-Zip install."""
+    """The full 7z.exe, from `tools/` or an installed 7-Zip."""
     bundled = tool_path("7z")
     if bundled.is_file():
         return bundled
@@ -665,14 +551,9 @@ def _rar_tool() -> Path:
     )
 
 
-# -------------------------------------------------------------------- helpers
-
 def _check_member_name(name: str) -> None:
-    normalised = name.replace("\\", "/")
-    if normalised.startswith("/") or (len(normalised) > 1 and normalised[1] == ":"):
-        raise UnpackError(f"Archive entry is an absolute path: {name}")
-    if any(part in _UNSAFE_PARTS for part in PurePosixPath(normalised).parts):
-        raise UnpackError(f"Archive entry escapes the folder: {name}")
+    if leads_outside(name):
+        raise UnpackError(f"This archive isn't safe to unpack. It has a file called {name}.")
 
 
 def _scratch_dir(archive: Path) -> Path:

@@ -1,37 +1,27 @@
-"""Decrypt 3DS carts and CIAs by driving the Batch CIA 3DS Decryptor tools.
+"""Decrypt 3DS carts and CIAs.
 
-A Python port of the Batch CIA 3DS Decryptor Redux batch script, because
-the original is a Windows .bat that expects to be double-clicked and cannot
-report progress or errors back into a GUI. The sequence it implements is
-not obvious and cannot be shortened:
+A Python version of the Batch CIA 3DS Decryptor Redux script:
 
-    ctrtool  read the title id, version and crypto key (needs seeddb.bin)
-    decrypt  dump the decrypted NCCH partitions
-    makerom  repack those partitions into a decrypted .cci or .cia
+    ctrtool  reads the title id, version and crypto key
+    decrypt  writes the decrypted partitions
+    makerom  packs them into a .cci or .cia again
 
-The three tools plus seeddb.bin are copied into a private working directory
-first. That is not tidiness: decrypt.exe writes its output next to itself,
-so running it from the shared tools folder would scatter multi-gigabyte
-.ncch intermediates among the binaries.
+decrypt.exe writes next to itself, so the tools run from a folder of their own.
 
 https://github.com/xxmichibxx/Batch-CIA-3DS-Decryptor-Redux
-Title id prefixes (what makes a title a game, patch, DLC or DSiWare):
 https://www.3dbrew.org/wiki/Title_list
-makerom: https://github.com/3DSGuy/Project_CTR
 """
 
 from __future__ import annotations
 
-import hashlib
 import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
 
 from aynthor.core.converters.base import missing_tool
+from aynthor.core.net import sha256_of
 from aynthor.core.system import app_data_dir, run_tool, tools_dir
-
-_HASH_CHUNK = 256 * 1024
 
 Emit = Callable[[str], None]
 
@@ -39,13 +29,11 @@ REQUIRED_TOOLS = ("ctrtool.exe", "decrypt.exe", "makerom.exe", "seeddb.bin")
 
 _TITLE_ID_RE = re.compile(r"Title\s?id:\s*([0-9a-fA-F]{16})")
 _VERSION_RE = re.compile(r"TitleVersion:\s*(\d+)")
-# The pinned ctrtool prints " > Crypto Key None", no colon; the batch
-# script was written against a build that printed "Crypto Key: None". Requiring
-# the colon matched neither the decrypted case nor the Secure one.
+# ctrtool prints " > Crypto Key None" or "Crypto Key: None", depending on the version.
 _CRYPTO_RE = re.compile(r"Crypto Key:?[ \t]*(\S.*)")
 _CONTENT_ID_RE = re.compile(r"ContentId:\s*([0-9a-fA-F]{8})")
 
-# .3ds partition name -> CCI partition index (mirrors the batch script)
+# Partition name -> index in the .cci.
 _3DS_PARTITIONS = {
     "Main": 0,
     "Manual": 1,
@@ -73,21 +61,9 @@ def workdir() -> Path:
 
 
 def missing_tools() -> list[str]:
-    """Which of the required binaries are absent. Empty means ready to run."""
+    """Which of the needed files aren't there."""
     tools = tools_dir()
     return [name for name in REQUIRED_TOOLS if not (tools / name).is_file()]
-
-
-def tools_ready() -> bool:
-    return not missing_tools()
-
-
-def _digest(path: Path) -> str:
-    handle = hashlib.sha256()
-    with path.open("rb") as opened:
-        for chunk in iter(lambda: opened.read(_HASH_CHUNK), b""):
-            handle.update(chunk)
-    return handle.hexdigest()
 
 
 def _stage_tools(dest: Path) -> None:
@@ -97,12 +73,9 @@ def _stage_tools(dest: Path) -> None:
         if not src.is_file():
             raise DecryptError(missing_tool(f"{Path(name).stem} (3DS Decryptor)", tools))
         target = dest / name
-        # Compared by content, not by size. This directory is a fixed,
-        # user-writable path and the tools are executed from it, so a stale
-        # copy from an older pin -- or anything of the right length dropped
-        # there -- used to run forever, and no amount of verifying `tools/`
-        # would notice. The verified copy is the only one allowed to survive.
-        if not target.is_file() or _digest(target) != _digest(src):
+        # Compare the contents. The tools are started from this folder, and anyone can write
+        # to it.
+        if not target.is_file() or sha256_of(target) != sha256_of(src):
             target.unlink(missing_ok=True)
             shutil.copy2(src, target)
 
@@ -115,7 +88,7 @@ def _clean_ncch(dest: Path) -> None:
 
 
 def analyze(rom: Path, work: Path) -> tuple[str, int, str]:
-    """Return (title_id, title_version, crypto_key_line) from ctrtool."""
+    """Return (title id, version, crypto key line)."""
     result = run_tool(
         work / "ctrtool.exe",
         ["--seeddb=seeddb.bin", str(rom)],
@@ -140,29 +113,25 @@ def content_ids(rom: Path, work: Path) -> list[str]:
 
 
 def _dump_ncch(rom: Path, work: Path, emit: Emit) -> list[Path]:
-    """Run decrypt.exe; it writes '<stem>.<part>.ncch' files next to itself."""
+    """Write `<stem>.<part>.ncch` files next to decrypt.exe."""
     _clean_ncch(work)
     emit(f"Decrypting partitions: {rom.name}")
     result = run_tool(work / "decrypt.exe", [str(rom)], cwd=work)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip().splitlines()
-        reason = f" ({detail[-1]})" if detail else ""
-        raise DecryptError(f"decrypt.exe failed.{reason}")
     ncch = sorted(work.glob("*.ncch"))
-    if not ncch:
-        detail = (result.stderr or result.stdout or "").strip().splitlines()
-        reason = f" ({detail[-1]})" if detail else ""
-        raise DecryptError("decrypt.exe produced no output." + reason)
+    if result.returncode != 0 or not ncch:
+        output = (result.stderr or result.stdout).strip().splitlines()
+        reason = f" It said: {output[-1]}" if output else ""
+        raise DecryptError(f"decrypt.exe could not read this file.{reason}")
     return ncch
 
 
 def _part_key(path: Path) -> str:
-    # "<stem>.<Part>.ncch" -> "<Part>"  (stem may itself contain dots)
+    # `<stem>.<part>.ncch`. The stem can contain dots.
     return path.suffixes[-2].lstrip(".") if len(path.suffixes) >= 2 else path.stem
 
 
 def decrypt_cart(rom: Path, output: Path, emit: Emit) -> Path:
-    """Decrypt a .3ds cartridge image into a trimmed, decrypted .cci."""
+    """Decrypt a .3ds or .cci into a trimmed .cci."""
     work = workdir()
     _stage_tools(work)
     try:
@@ -190,7 +159,7 @@ def decrypt_cart(rom: Path, output: Path, emit: Emit) -> Path:
 
 
 def decrypt_cia(rom: Path, output: Path, emit: Emit, *, to_cci: bool = False) -> Path:
-    """Decrypt a .cia into a decrypted .cia (games optionally converted to .cci)."""
+    """Decrypt a .cia, and turn games into .cci if asked to."""
     work = workdir()
     _stage_tools(work)
     try:
@@ -209,8 +178,7 @@ def decrypt_cia(rom: Path, output: Path, emit: Emit, *, to_cci: bool = False) ->
         is_dlc = prefix == "0004008c"
         is_game = prefix == "00040000"
         is_demo = prefix == "00040002"
-        is_system = prefix in _SYSTEM_PREFIXES
-        if not (is_patch or is_dlc or is_game or is_demo or is_system):
+        if not (is_patch or is_dlc or is_game or is_demo or prefix in _SYSTEM_PREFIXES):
             raise DecryptError(f"Unknown CIA type (title {title_id}).")
 
         ids = content_ids(rom, work) if (is_patch or is_dlc) else []
@@ -237,9 +205,7 @@ def decrypt_cia(rom: Path, output: Path, emit: Emit, *, to_cci: bool = False) ->
         if to_cci and is_game:
             cci_out = output.with_suffix(".cci")
             if cci_out.exists():
-                # The conflict policy was applied to `output`, never to this.
-                # Writing here anyway overwrote a file the user had, with Skip
-                # selected, and then deleted the one the policy did approve.
+                # The conflict setting only covered `output`.
                 emit(f"{cci_out.name} already exists; keeping the decrypted CIA.")
                 return output
             emit("Converting to CCI...")

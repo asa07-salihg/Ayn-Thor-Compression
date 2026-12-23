@@ -1,16 +1,8 @@
-"""Entry point for `python -m aynthor`, the console script and the frozen exe.
+"""Entry point for `python -m aynthor`, the console script and the exe.
 
-Three things have to happen before anything else, and all of them break in
-ways that are hard to diagnose if they happen later:
-
-* `freeze_support()` first. nsz uses multiprocessing, and in a frozen build
-  every worker re-enters this file. Without this call each worker starts a
-  new copy of the application instead of doing its work.
-* The `--nsz-cli` passthrough second, before Qt is imported, so the child
-  process stays a command-line tool.
-* Only then the window.
-
-https://docs.python.org/3/library/multiprocessing.html#multiprocessing.freeze_support
+The order matters. In the exe, nsz's worker processes start this file again, so
+`freeze_support()` comes first or each worker opens another window. The `--nsz-cli` check
+comes before the Qt import so that process stays a plain command-line tool.
 """
 
 from __future__ import annotations

@@ -1,46 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for the single-file Windows build.
+"""PyInstaller spec for the Windows exe. Run it with `python packaging/build_exe.py`.
 
-Why this file is not the PyInstaller default
-    A default one-file PySide6 build is around 90 MB because it bundles all of
-    Qt. This app uses QtCore, QtGui and QtWidgets and nothing else, so the rest
-    is dropped in three passes:
-
-    1. `excludes` keeps the unused PySide6 *Python* modules out.
-    2. That is not enough: the Qt *DLLs* behind them are still pulled in by
-       dependency analysis, so `_DROP_BINARIES` prunes them by name. Every
-       entry there was checked against the PE import tables of Qt6Core,
-       Qt6Gui, Qt6Widgets, Qt6Svg and qwindows.dll. Nothing the app loads
-       references any of them.
-    3. Qt's translations are stripped.
-
-    The converter binaries in `tools/` are bundled as data and extracted next
-    to the exe on first run, because a one-file build unpacks into a temporary
-    directory that is deleted on exit (see `core.runtime`).
-
-    nsz is bundled as a Python package rather than an exe: its pip console
-    script is a launcher stub that only works next to the environment it was
-    installed into. The app re-invokes itself with `--nsz-cli` instead.
-
-    nsz must be >= 5.0.0. Version 4.x calls sys.exit(1) at import time when no
-    keys file is present, which kills PyInstaller's isolated dependency probe
-    and fails the build on any machine without prod.keys, CI included.
-
-Run it through `python packaging/build_exe.py`, which checks the tools are
-present first.
+A PySide6 app is about 90 MB by default. This one only uses QtCore, QtGui, QtWidgets and
+QtSvg, so the other modules, their DLLs and Qt's translations are left out.
 """
 
 from pathlib import Path
 
-# SPECPATH is packaging/; everything else is relative to the project root.
 ROOT = Path(SPECPATH).parent
 TOOLS = ROOT / "tools"
 PACKAGE = ROOT / "src" / "aynthor"
 ASSETS = PACKAGE / "ui" / "assets"
 
-# External converter binaries, extracted to tools/ next to the exe on first run.
-# Not bundled: nsz runs in-process, and rom-converto's `ctr` commands supersede
-# z3ds_compressor (which drags in four MinGW DLLs for a 200 KB tool).
+# The tools are copied next to the exe on first use. nsz is left out because it runs inside
+# the app, and z3ds_compressor because rom-converto does the same job.
 SKIP_TOOLS = {
     "nsz.exe",
     "z3ds_compressor.exe",
@@ -57,8 +30,6 @@ for pattern in ("*.exe", "*.dll", "*.bin"):
             continue
         tool_files.append((str(path), "tools"))
 
-# Subfolders keep their place (assets/icons/*.svg), because `ui.icons` looks
-# them up by that path inside the bundle.
 asset_files = [
     (str(p), str(Path("aynthor/ui/assets") / p.parent.relative_to(ASSETS)))
     for p in ASSETS.rglob("*") if p.is_file()
@@ -121,7 +92,7 @@ a = Analysis(
     pathex=[str(ROOT / "src")],
     binaries=[],
     datas=tool_files + asset_files,
-    hiddenimports=["zstandard"],  # ZCCI "Open" decompresses in-process
+    hiddenimports=["zstandard"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -130,23 +101,16 @@ a = Analysis(
     optimize=2,
 )
 
-# Strip the Qt payloads a plain QtWidgets app never touches (about 24 MB raw).
-# Verified against the PE import tables: none of Qt6Core / Qt6Gui / Qt6Widgets /
-# Qt6Svg / qwindows.dll / qmodernwindowsstyle.dll reference any of these.
+# DLLs that PyInstaller adds although nothing the app uses imports them.
 _DROP_BINARIES = {
-    # software GL + shader compiler
     "opengl32sw.dll", "d3dcompiler_47.dll",
-    # QML / Quick runtime
     "qt6quick.dll", "qt6qml.dll", "qt6qmlmodels.dll",
     "qt6qmlmeta.dll", "qt6qmlworkerscript.dll",
-    # unused Qt libraries
     "qt6pdf.dll", "qt6network.dll", "qt6opengl.dll", "qt6virtualkeyboard.dll",
-    # alternative Windows platform plugin (qwindows.dll is the one used)
     "qdirect2d.dll",
-    # image formats the UI never loads (it needs .ico and .svg only)
+    # the app only loads .ico and .svg images
     "qjpeg.dll", "qwebp.dll", "qtiff.dll", "qicns.dll",
     "qgif.dll", "qtga.dll", "qwbmp.dll", "qpdf.dll",
-    # touch / on-screen keyboard input plugins
     "qtvirtualkeyboardplugin.dll", "qtuiotouchplugin.dll",
 }
 a.binaries = [b for b in a.binaries if Path(b[0]).name.lower() not in _DROP_BINARIES]

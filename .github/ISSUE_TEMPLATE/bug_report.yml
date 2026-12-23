@@ -1,18 +1,18 @@
 name: Bug report
-description: Something converted wrongly, failed, or crashed.
+description: A game didn't convert, or the app did something wrong.
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Please do not attach ROMs, keys or game data. Filenames and log text are enough.
+        Please don't attach ROMs or keys. The file name and the log are enough.
 
   - type: input
     id: version
     attributes:
       label: Version
-      description: Help > About, or the release you downloaded.
-      placeholder: "1.6.0"
+      description: It's in the title bar.
+      placeholder: "1.7.0"
     validations:
       required: true
 
@@ -36,16 +36,14 @@ body:
     id: log
     attributes:
       label: Log output
-      description: >
-        The Log pane at the bottom of the window. The tool's own error text is
-        usually the line that matters.
+      description: Press Log at the bottom of the window and copy everything.
       render: text
 
   - type: input
     id: source-file
     attributes:
       label: Source file
-      description: Extension and rough size. Not the file itself.
+      description: The extension and the size.
       placeholder: ".iso, about 4.3 GB, dumped from disc"
 
   - type: input

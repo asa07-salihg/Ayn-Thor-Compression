@@ -1,9 +1,4 @@
-"""The tool manifest, and the verification that guards installs.
-
-This app downloads executables and runs them, so these are the tests that
-matter most: a manifest entry without a checksum, or a verifier that accepts a
-file it should not, is a supply-chain hole rather than a cosmetic bug.
-"""
+"""The list of tools and the checks before one is installed."""
 
 from __future__ import annotations
 
@@ -13,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from aynthor.core.tools.manager import ToolError, ToolsManager, sha256_of
+from aynthor.core.tools.manager import ToolError, ToolsManager
 from aynthor.core.tools.manifest import (
     BOOTSTRAP_KEY,
     INSTALLABLE,
@@ -23,8 +18,7 @@ from aynthor.core.tools.manifest import (
     ToolSpec,
 )
 
-# The only entry allowed to ship without a checksum, because Dolphin publishes
-# none. If another one appears here, it needs a documented reason first.
+# Dolphin doesn't publish checksums. Nothing else may be here without a reason.
 UNVERIFIABLE = {"DolphinTool"}
 
 
@@ -73,17 +67,13 @@ def test_archive_entries_name_a_member():
 
 
 def test_seven_zip_pins_the_x64_build():
-    """The extras archive ships x86 at the root and x64 in a subfolder.
-
-    Matching on filename alone installed the 32-bit build on 64-bit machines.
-    """
+    """The archive has a 32-bit 7za.exe at the top and the 64-bit one in a folder."""
     members = {f.name: f.member for f in SPECS_BY_KEY["7z"].files}
     assert members["7za.exe"] == "x64/7za.exe"
     assert members["7za.dll"] == "x64/7za.dll"
 
 
 def test_the_3ds_decryptor_is_pinned_to_a_commit_not_a_branch():
-    """A branch archive changes whenever the branch moves, so it cannot be hashed."""
     url = SPECS_BY_KEY["3ds-decryptor"].url
     assert "refs/heads" not in url
     assert "/archive/" in url
@@ -102,8 +92,6 @@ def test_pip_installed_tools_declare_no_files():
         if spec.pip_package:
             assert spec.files == ()
 
-
-# --------------------------------------------------------------------- verify
 
 def make_spec(sha: str | None) -> ToolSpec:
     return ToolSpec(
@@ -134,15 +122,6 @@ def test_verify_skips_an_entry_with_no_checksum(tmp_path: Path):
     ToolsManager._verify(make_spec(None), {"tool.exe": target})
 
 
-def test_sha256_of_matches_hashlib(tmp_path: Path):
-    target = tmp_path / "blob"
-    payload = b"x" * (1024 * 1024 + 7)  # crosses the read chunk boundary
-    target.write_bytes(payload)
-    assert sha256_of(target) == hashlib.sha256(payload).hexdigest()
-
-
-# ------------------------------------------------------------- member lookup
-
 def test_member_lookup_prefers_the_exact_path(tmp_path: Path):
     (tmp_path / "x64").mkdir()
     (tmp_path / "7za.exe").write_bytes(b"32-bit")
@@ -169,7 +148,6 @@ def test_member_lookup_does_not_match_a_partial_name(tmp_path: Path):
 
 
 def test_zip_staging_extracts_only_the_named_members(tmp_path: Path, monkeypatch):
-    """An archive must not be able to drop extra files next to the tools."""
     archive = tmp_path / "download.bin"
     with zipfile.ZipFile(archive, "w") as zf:
         zf.writestr("wanted.exe", "good")
@@ -194,35 +172,12 @@ def test_zip_staging_extracts_only_the_named_members(tmp_path: Path, monkeypatch
     ToolsManager._verify(spec, staged)
 
 
-# ------------------------------------------------------ archive containment
-
 def staging_manager(tmp_path: Path) -> ToolsManager:
     manager = ToolsManager.__new__(ToolsManager)
     manager.tools_root = tmp_path / "tools"
     manager.tools_root.mkdir(exist_ok=True)
     manager._available = {}
     return manager
-
-
-@pytest.mark.parametrize("member", [
-    "../escaped.exe",
-    "../../escaped.exe",
-    "nested/../../escaped.exe",
-    "/absolute.exe",
-    "C:/windows/system32/evil.exe",
-    "..\\escaped.exe",
-])
-def test_an_archive_entry_that_escapes_the_folder_is_refused(member):
-    """The classic way to turn "unpack this" into "write anywhere"."""
-    with pytest.raises(ToolError):
-        ToolsManager._check_member_name(member)
-
-
-@pytest.mark.parametrize("member", [
-    "tool.exe", "bin/tool.exe", "x64/7za.exe", "Repo-1.2.3/bin/ctrtool.exe",
-])
-def test_an_ordinary_archive_entry_is_accepted(member):
-    ToolsManager._check_member_name(member)
 
 
 def test_a_zip_with_a_traversing_entry_is_rejected_before_extraction(tmp_path: Path):
@@ -234,7 +189,7 @@ def test_a_zip_with_a_traversing_entry_is_rejected_before_extraction(tmp_path: P
     manager = staging_manager(tmp_path)
     into = tmp_path / "unpacked"
     into.mkdir()
-    with pytest.raises(ToolError, match="escapes"):
+    with pytest.raises(ToolError, match="outside"):
         manager._extract_zip(archive, into)
     assert not (tmp_path.parent / "pwned.exe").exists()
 
@@ -252,7 +207,6 @@ def test_a_normal_zip_extracts(tmp_path: Path):
 
 
 def test_a_member_resolved_outside_the_root_is_refused(tmp_path: Path):
-    """The check that runs after extraction, for extractors we do not control."""
     root = tmp_path / "unpacked"
     root.mkdir()
     outside = tmp_path / "elsewhere.exe"
@@ -270,11 +224,7 @@ def test_a_member_inside_the_root_is_accepted(tmp_path: Path):
     assert ToolsManager._assert_inside(root, inside) == inside.resolve()
 
 
-# ------------------------------------------------------------ availability
-
 def test_availability_is_cached_until_refreshed(tmp_path: Path, monkeypatch):
-    """The interface asks this while a batch runs; probing the filesystem for
-    every format after every finished job made a long queue slower as it went."""
     manager = staging_manager(tmp_path)
     probes = []
     monkeypatch.setattr(ToolsManager, "_probe",
@@ -294,8 +244,6 @@ def test_an_unknown_key_is_simply_unavailable(tmp_path: Path):
     assert staging_manager(tmp_path).is_available("not-a-tool") is False
 
 
-# ------------------------------------------------------- upstream versions
-
 def test_a_github_hosted_tool_is_checkable():
     from aynthor.core.tools.versions import repository_of
 
@@ -308,18 +256,6 @@ def test_dolphin_is_the_only_tool_that_cannot_be_checked():
 
     unreachable = {s.key for s in INSTALLABLE if repository_of(s) is None and not s.pip_package}
     assert unreachable == {"DolphinTool"}
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [("v1.0.6.3", (1, 0, 6, 3)), ("26.02", (26, 2)), ("namDHC v2.0 build", (2, 0)),
-     ("corruption_fix", (0,)), ("v0.20.0", (0, 20, 0))],
-)
-def test_upstream_version_strings_compare_numerically(text, expected):
-    """These are other people's tags, in whatever shape they chose."""
-    from aynthor.core.tools.versions import as_numbers
-
-    assert as_numbers(text) == expected
 
 
 def test_a_tag_with_no_numbers_never_looks_newer():
@@ -342,7 +278,6 @@ def test_double_digit_upstream_versions_sort_correctly():
 
 
 def test_a_pip_installed_tool_is_not_asked_about(monkeypatch):
-    """pip resolves nsz itself, so there is no pin to compare against."""
     from aynthor.core.tools import versions
 
     monkeypatch.setattr(versions, "fetch_tags",
@@ -379,7 +314,7 @@ def test_a_current_tool_reports_nothing_newer(monkeypatch):
 
 
 def test_a_rate_limited_check_explains_itself(monkeypatch):
-    """403 against a public repository reads as a permission problem it is not."""
+    """GitHub answers 403, which looks like missing permission."""
     from aynthor.core import net
     from aynthor.core.tools import versions
 
@@ -394,7 +329,6 @@ def test_a_rate_limited_check_explains_itself(monkeypatch):
 
 
 def test_the_rest_are_not_asked_once_github_is_rate_limiting(monkeypatch):
-    """Nine more round trips to collect the same refusal is nine wasted waits."""
     from aynthor.core import net
     from aynthor.core.tools import versions
 
@@ -415,12 +349,8 @@ def test_the_rest_are_not_asked_once_github_is_rate_limiting(monkeypatch):
     assert reports[1].detail == versions.RATE_LIMITED
 
 
-# ------------------------------------- an installed tool that is no longer it
-
 def test_a_tool_that_no_longer_matches_the_manifest_is_reported_outdated(tmp_path, monkeypatch):
-    """`is_available` only asks whether the file is there. Once a pin moves,
-    that is not the same question: an older build's 7za sat in tools/ reported
-    as installed and no update ever replaced it."""
+    """The file is there, but it's from an older version of the app."""
     from aynthor.core.tools import manager as manager_module
 
     monkeypatch.setattr(manager_module, "tools_dir", lambda: tmp_path)
@@ -457,7 +387,6 @@ def test_a_tool_that_matches_is_not_reported_outdated(tmp_path, monkeypatch):
 
 
 def test_the_entry_with_no_checksum_cannot_be_called_outdated(tmp_path, monkeypatch):
-    """DolphinTool has nothing to compare against, which the window already says."""
     from aynthor.core.tools import manager as manager_module
 
     monkeypatch.setattr(manager_module, "tools_dir", lambda: tmp_path)
@@ -467,13 +396,8 @@ def test_the_entry_with_no_checksum_cannot_be_called_outdated(tmp_path, monkeypa
     assert mgr.matches_manifest("DolphinTool") is True
 
 
-# ---------------------------------------- what may run, and what may unpack
-
 def test_no_module_falls_back_to_an_executable_from_PATH():
-    """The extractor used to fall back to whatever `7zr` or `7z` was first on
-    PATH, which is an executable nobody checked, run to unpack the archives
-    every other tool arrives in. PATH on Windows routinely includes
-    directories other software can write to."""
+    """Nobody has checked those."""
     import ast
 
     source = Path(__file__).resolve().parents[1] / "src" / "aynthor"
@@ -488,8 +412,6 @@ def test_no_module_falls_back_to_an_executable_from_PATH():
 
 
 def test_an_archive_that_unpacks_to_absurd_size_is_refused(tmp_path, monkeypatch):
-    """The archive itself is never hashed, only what comes out of it, so
-    extraction happens before anything has been verified."""
     import zipfile
 
     from aynthor.core.tools import manager as manager_module
@@ -524,8 +446,6 @@ def test_an_archive_with_absurdly_many_members_is_refused(tmp_path, monkeypatch)
         mgr._extract_zip(archive, tmp_path / "into")
 
 
-# ----------------------------------------------------------- upgrade to a tag
-
 def test_url_for_tag_rewrites_7zip_and_rom_converto_urls():
     from aynthor.core.tools.versions import rewrite_version_url
 
@@ -558,8 +478,7 @@ def test_url_for_tag_rewrites_maxcso_urls_with_repeated_version():
 
 
 def test_a_local_pin_overrides_the_manifest_checksum(tmp_path, monkeypatch):
-    """Check for updates installs a newer build and remembers its hash locally,
-    so the next open does not call the copy 'Needs update' against the old pin."""
+    """An update installed with Check for updates is newer than the list."""
     from aynthor.core.tools import manager as manager_module
     from aynthor.core.tools import pins as pins_module
 

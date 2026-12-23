@@ -1,4 +1,4 @@
-"""Guessing a format from an extension and a folder."""
+"""Choosing a format from the extension and the folder."""
 
 from __future__ import annotations
 
@@ -38,19 +38,16 @@ def test_unambiguous_extensions(name, expected):
     ],
 )
 def test_iso_is_resolved_by_the_folder_it_sits_in(path, expected):
-    """A .iso can be four different systems; only the folder can say which."""
     assert detect_platform_format(Path(path)).format is expected
 
 
 def test_iso_with_no_folder_hint_falls_back_to_ps2():
-    """Documented fallback: PS2 is the largest ISO library on this class of device."""
     result = detect_platform_format(Path("Persona 4.iso"))
     assert result.platform == "ps2"
     assert result.format is CompressionFormat.CHD
 
 
 def test_zip_in_snes_follows_the_folder_not_arcade():
-    """`.zip` alone means FBNeo, but a file in `snes/` is a cartridge dump."""
     result = detect_platform_format(Path("/ROMs/snes/Mario.zip"))
     assert result.platform == "snes"
     assert result.format is CompressionFormat.SEVEN_ZIP
@@ -64,7 +61,6 @@ def test_zip_in_fbneo_stays_an_arcade_romset():
 
 
 def test_n64_is_skipped_with_a_reason():
-    """z64 is already the most compatible form; compressing it helps nobody."""
     result = detect_platform_format(Path("Mario 64.z64"))
     assert result.skip is True
     assert result.skip_reason
@@ -77,7 +73,7 @@ def test_unrecognised_file_is_skipped_with_a_reason():
 
 
 def test_ps2_preset_avoids_zstd():
-    """NetherSX2 cannot read zstd CHDs, so the PS2 preset must not offer it."""
+    """NetherSX2 can't read them."""
     preset = PRESETS.default("ps2")
     assert preset.format is CompressionFormat.CHD
     assert preset.options["codecs"] == ["zlib"]
@@ -85,7 +81,6 @@ def test_ps2_preset_avoids_zstd():
 
 
 def test_arcade_presets_use_zip_not_7z():
-    """FBNeo and MAME will not look inside a 7z."""
     for platform in ("fbneo", "mame"):
         preset = PRESETS.default(platform)
         assert preset.format is CompressionFormat.SEVEN_ZIP
@@ -102,8 +97,6 @@ def test_every_preset_has_a_readable_label():
         assert preset.label and preset.label != preset.platform
 
 
-# ---------------------------------------------------------------- editing them
-
 def test_editing_a_preset_changes_what_new_files_become():
     table = PresetTable()
     table.set_options("ps2", {"chd_type": "createdvd", "codecs": ["zstd"], "hunk_size": 0})
@@ -112,7 +105,6 @@ def test_editing_a_preset_changes_what_new_files_become():
 
 
 def test_changing_a_preset_format_drops_the_old_tool_flags():
-    """chdman's hunk size means nothing to DolphinTool, so it must not survive."""
     table = PresetTable()
     table.set_format("ps2", CompressionFormat.RVZ)
     preset = table.get("ps2")
@@ -146,8 +138,7 @@ def test_reset_all_puts_everything_back():
 
 
 def test_only_edited_rows_are_persisted():
-    """A default that improves later should still reach anyone who never
-    touched that platform."""
+    """A default that changes later should reach everyone who didn't edit it."""
     table = PresetTable()
     table.set_options("ps2", {"hunk_size": 4096})
     overrides = table.overrides()
@@ -185,32 +176,22 @@ def test_detection_returns_a_copy_so_a_row_cannot_edit_the_preset():
 
 
 def test_detected_options_are_a_copy_not_the_preset_itself():
-    """A queue row edits its own options; the preset must not travel with it."""
     first = detect_platform_format(Path("/ROMs/ps2/a.iso")).tool_options
     first["hunk_size"] = 9999
     second = detect_platform_format(Path("/ROMs/ps2/b.iso")).tool_options
     assert second["hunk_size"] == 2048
 
 
-# --------------------------------------------------------------------------
-# A container extension names a container, not a system. Regressions from the
-# 1.3.2 audit.
-
-
 @pytest.mark.parametrize(
     ("path", "platform", "fmt"),
     [
-        # Every CD system dumps to cue/bin, and `.cue` was hardcoded to psx, so
-        # a Saturn or Sega CD disc was written into ROMs/psx with the PS2
-        # workaround flags on it.
+        # .cue, .bin and .iso don't say which console a game is for.
         ("ROMs/saturn/Panzer Dragoon Saga.cue", "saturn", CompressionFormat.CHD),
         ("ROMs/segacd/Sonic CD.cue", "segacd", CompressionFormat.CHD),
         ("ROMs/pcenginecd/Ys.cue", "pcenginecd", CompressionFormat.CHD),
         ("ROMs/3do/Road Rash.cue", "3do", CompressionFormat.CHD),
-        # `.bin` is also the Mega Drive cartridge extension, so a cartridge was
-        # being handed to `chdman createcd`.
+        # This is a cartridge, not a CD track.
         ("ROMs/megadrive/Sonic.bin", "megadrive", CompressionFormat.SEVEN_ZIP),
-        # The old behaviour is still right where it was right.
         ("ROMs/psx/Final Fantasy VII (Disc 1).cue", "psx", CompressionFormat.CHD),
         ("Downloads/Some Disc.cue", "psx", CompressionFormat.CHD),
     ],
@@ -231,8 +212,6 @@ def test_the_folder_decides_a_container_extension(path, platform, fmt):
     ],
 )
 def test_every_cartridge_platform_can_be_reached_by_a_file(name, platform):
-    """These five had a preset and an ES-DE folder and no extension that led to
-    them, so dropping the file said "no format handles this extension"."""
     result = detect_platform_format(Path(name))
     assert result.platform == platform
     assert result.format is CompressionFormat.SEVEN_ZIP
@@ -241,9 +220,7 @@ def test_every_cartridge_platform_can_be_reached_by_a_file(name, platform):
 
 @pytest.mark.parametrize("name", ["game.cso", "game.zso", "game.dax"])
 def test_an_already_compressed_file_is_not_fed_to_the_platform_compressor(name):
-    """The PSP preset is CHD, so a `.cso` was queued as a compress and handed
-    to `chdman createdvd`, which wraps the already-compressed bytes in a raw
-    DVD image rather than converting anything."""
+    """chdman would put the compressed .cso into a CHD as it is."""
     from aynthor.core.formats import natural_mode
     from aynthor.core.models import ConversionMode
 
@@ -254,7 +231,6 @@ def test_an_already_compressed_file_is_not_fed_to_the_platform_compressor(name):
 
 
 def test_a_platform_that_matches_this_platforms_own_container_keeps_its_preset():
-    """A `.chd` in `psx` is still the PlayStation preset, with its options."""
     result = detect_platform_format(Path("ROMs/psx/Game.chd"))
     assert result.format is CompressionFormat.CHD
     assert result.tool_options.get("chd_type") == "auto"

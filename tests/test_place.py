@@ -1,4 +1,4 @@
-"""place_file: copy or in-place fold into a game folder."""
+"""Copying a file into place, or into a folder with its own name."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ def _job(src: Path, dst: Path) -> ConversionJob:
 
 
 def test_place_file_folds_a_loose_rom_into_a_same_named_folder(tmp_path: Path):
-    """Windows cannot mkdir Game.chd while Game.chd is still a file."""
     platform = tmp_path / "snes"
     platform.mkdir()
     rom = platform / "Front Mission.chd"
@@ -66,10 +65,7 @@ def test_place_file_reports_copy_progress(tmp_path: Path):
 
 
 def test_a_copied_file_is_stamped_with_now_not_with_the_sources_time(tmp_path: Path):
-    """`copystat` carried the source's mtime onto the new file. The runner
-    proves an output belongs to this run by its mtime before it will delete a
-    source, so with an old source delete-source silently never fired and the
-    log said the output "was already there and this run did not write it"."""
+    """A source is only deleted if its output is newer than the start of the job."""
     import os
     import time
 
@@ -91,9 +87,7 @@ def test_a_copied_file_is_stamped_with_now_not_with_the_sources_time(tmp_path: P
                     reason="RLIMIT_FSIZE is the only way to fill a disk on demand, "
                            "and it is POSIX only. The code under test is not.")
 def test_a_copy_that_runs_out_of_room_leaves_nothing_behind(tmp_path: Path):
-    """Writing straight to the destination left a truncated ROM there, and the
-    default conflict policy is Skip, so the next run dropped that row and
-    never mentioned the half-written file again."""
+    """The next run would skip it as already there."""
     import resource
 
     src = tmp_path / "big.bin"

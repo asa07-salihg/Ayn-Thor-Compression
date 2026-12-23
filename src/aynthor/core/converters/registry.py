@@ -1,12 +1,4 @@
-"""Which converter handles which format.
-
-One lookup table so the job runner never has to know the class names, and
-adding a format is one import plus one line rather than a change to the
-runner. The instances are shared and stateless apart from `on_progress`,
-which the runner sets and clears around each job.
-
-The formats themselves are catalogued in `core.formats`.
-"""
+"""Which converter handles which format."""
 
 from __future__ import annotations
 
@@ -22,18 +14,13 @@ from aynthor.core.converters.wua import WuaConverter
 from aynthor.core.converters.z3ds import Z3dsConverter
 from aynthor.core.models import CompressionFormat
 
-CONVERTERS: dict[CompressionFormat, BaseConverter] = {
-    CompressionFormat.CHD: ChdmanConverter(),
-    CompressionFormat.RVZ: DolphinConverter(),
-    CompressionFormat.CSO: MaxcsoConverter(),
-    CompressionFormat.Z3DS: Z3dsConverter(),
-    CompressionFormat.NDS_TRIM: NdsTrimConverter(),
-    CompressionFormat.NSZ: NszConverter(),
-    CompressionFormat.SEVEN_ZIP: SevenZipConverter(),
-    CompressionFormat.WUA: WuaConverter(),
-    CompressionFormat.DEC_3DS: Decrypt3dsConverter(),
+_CONVERTERS: dict[CompressionFormat, BaseConverter] = {
+    converter.format: converter for converter in (
+        ChdmanConverter(), DolphinConverter(), MaxcsoConverter(), Z3dsConverter(),
+        NdsTrimConverter(), NszConverter(), SevenZipConverter(), WuaConverter(),
+        Decrypt3dsConverter())
 }
 
 
-def get_converter(fmt: CompressionFormat) -> BaseConverter | None:
-    return CONVERTERS.get(fmt)
+def get_converter(fmt: CompressionFormat) -> BaseConverter:
+    return _CONVERTERS[fmt]

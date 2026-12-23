@@ -1,9 +1,5 @@
-"""A failed row, explained in words someone filling their first card can act on.
-
-Every message here comes from the code that really produces it: a converter
-run against an empty tools folder, `place_file` hitting a full disk, an
-archive that does not hold the file. Matching on hand-written copies of those
-strings would keep passing after the real wording changed.
+"""Explanations for failed games. The messages come from the code that shows them, so a changed
+message fails here.
 """
 
 from __future__ import annotations
@@ -40,8 +36,7 @@ def _job(tmp_path: Path, name: str, fmt: CompressionFormat,
         ("archive", "SevenZipConverter", "game.sfc", CompressionFormat.SEVEN_ZIP, {}),
         ("nds", "NdsTrimConverter", "game.nds", CompressionFormat.NDS_TRIM, {}),
         ("wua", "WuaConverter", "game.wua", CompressionFormat.WUA, {}),
-        # A blank file reads as an unknown cart; skip the encryption check
-        # so the run gets as far as looking for its program.
+        # A blank file looks encrypted, and that check comes before the one for the tool.
         ("z3ds", "Z3dsConverter", "game.cci", CompressionFormat.Z3DS,
          {"allow_encrypted": True}),
     ],
@@ -50,10 +45,14 @@ def test_a_missing_program_points_at_the_tools_window(
         tmp_path, monkeypatch, module, cls, name, fmt, options):
     import importlib
 
+    from aynthor.core.converters import base
+
     converter_module = importlib.import_module(f"aynthor.core.converters.{module}")
     empty = tmp_path / "tools"
     empty.mkdir()
-    monkeypatch.setattr(converter_module, "tool_path", lambda tool: empty / f"{tool}.exe")
+    for looks_here in (base, converter_module):
+        monkeypatch.setattr(
+            looks_here, "tool_path", lambda tool: empty / f"{tool}.exe", raising=False)
 
     ok, message = getattr(converter_module, cls)().convert(
         _job(tmp_path, name, fmt, **options))
@@ -66,9 +65,9 @@ def test_a_missing_program_points_at_the_tools_window(
 
 
 def test_the_missing_program_is_named(tmp_path, monkeypatch):
-    from aynthor.core.converters import chd
+    from aynthor.core.converters import base, chd
 
-    monkeypatch.setattr(chd, "tool_path", lambda tool: tmp_path / f"{tool}.exe")
+    monkeypatch.setattr(base, "tool_path", lambda tool: tmp_path / f"{tool}.exe")
     _ok, message = chd.ChdmanConverter().convert(
         _job(tmp_path, "game.iso", CompressionFormat.CHD))
 
@@ -158,9 +157,11 @@ def test_an_archive_without_the_file_says_download_again(tmp_path):
     assert "download" in explained.advice.casefold()
 
 
-def test_asking_for_something_a_format_cannot_do_points_at_becomes(tmp_path):
+def test_asking_for_something_a_format_cannot_do_points_at_becomes(tmp_path, monkeypatch):
+    from aynthor.core.converters import base
     from aynthor.core.converters.wua import WuaConverter
 
+    monkeypatch.setattr(base, "tool_path", lambda _tool: Path(__file__))
     _ok, message = WuaConverter().convert(
         _job(tmp_path, "game.wua", CompressionFormat.WUA, ConversionMode.DECOMPRESS))
 
@@ -188,7 +189,6 @@ def test_anything_else_keeps_the_tools_own_words():
 
 
 def test_no_explanation_uses_a_dash_for_punctuation():
-    """The wording is read by people, and a long dash reads as boilerplate."""
     from aynthor.core import explain
 
     for text in explain.all_wording():

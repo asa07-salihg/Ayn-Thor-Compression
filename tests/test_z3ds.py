@@ -1,10 +1,4 @@
-"""Reading a Z3DS container back into the ROM it was made from.
-
-The containers here are built by hand from the format description in
-`core.ctr.z3ds`, both with and without a seek table, because the decoder takes
-a different path for each and only one of them is exercised by files that
-rom-converto produces.
-"""
+"""Decompressing Z3DS files, with and without a seek table."""
 
 from __future__ import annotations
 
@@ -118,7 +112,6 @@ def test_a_truncated_payload_is_reported_and_the_output_removed(tmp_path: Path):
     destination = tmp_path / "game.cci"
     with pytest.raises(z3ds.Z3dsError):
         z3ds.decompress(source, destination)
-    # A half-written ROM that looks finished is worse than no ROM at all.
     assert not destination.exists()
 
 
@@ -165,12 +158,8 @@ def test_generic_container_recognises_a_cia_by_its_first_byte(tmp_path: Path):
     assert z3ds.original_extension(source, header) == ".cia"
 
 
-# --------------------------------------------- the decoder must be bounded
-
 def test_a_container_cannot_expand_past_the_size_it_declares(tmp_path):
-    """A few hundred KB of crafted zstd expanded to hundreds of gigabytes: the
-    stream was written until the input ran out and the size was only compared
-    afterwards, by which time the disk was full."""
+    """A small file could fill the disk."""
     import zstandard
 
     from aynthor.core.ctr import z3ds
@@ -179,8 +168,7 @@ def test_a_container_cannot_expand_past_the_size_it_declares(tmp_path):
     compressed = zstandard.ZstdCompressor().compress(payload)
 
     source = tmp_path / "bomb.z3ds"
-    # A header that understates the size, and no seek table, so the streaming
-    # branch runs.
+    # The size is too small and there's no seek table.
     header = b"Z3DS" + struct.pack(
         "<4sBBHIQQ", b"NCSD", 1, 0, z3ds.HEADER_SIZE, 0,
         len(compressed), 1024,

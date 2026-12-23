@@ -1,9 +1,4 @@
-"""Cue sheets and GDI files, and the track files they point at.
-
-A `.cue` or `.gdi` is a few hundred bytes. The disc is in the `.bin` or `.raw`
-files it lists, so anything that copies, sends, sizes or deletes the sheet has
-to do the same to those, or a moved game arrives without its data.
-"""
+"""Cue sheets and GDI files, and the track files they list."""
 
 from __future__ import annotations
 
@@ -12,11 +7,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 SHEET_EXTS = frozenset({".cue", ".gdi"})
 
-# A sheet bigger than this is not a sheet; do not read a mislabeled ISO.
+# Anything larger isn't a real sheet.
 _MAX_SHEET = 1024 * 1024
 
 _CUE_FILE = re.compile(r'^\s*FILE\s+(?:"([^"]+)"|(\S+))', re.IGNORECASE)
-# track  lba  type  sector-size  file  offset
+# track, lba, type, sector size, file, offset
 _GDI_TRACK = re.compile(r'^\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"([^"]+)"|(\S+))\s+-?\d+\s*$')
 
 
@@ -25,12 +20,9 @@ def is_sheet(path: Path) -> bool:
 
 
 def tracks(sheet: Path) -> list[Path]:
-    """The files `sheet` lists, in order, each once.
+    """The files listed in `sheet`, in order.
 
-    Only files in the sheet's own folder or below it count. A sheet that
-    points at `..\\other\\track.bin` or `C:\\rips\\track.bin` is not going to
-    work once it is copied anywhere else, and nothing here should reach
-    outside the folder the user dropped.
+    Paths outside the sheet's folder are ignored.
     """
     if not is_sheet(sheet):
         return []
@@ -61,12 +53,12 @@ def tracks(sheet: Path) -> list[Path]:
 
 
 def relative_tracks(sheet: Path) -> list[PurePosixPath]:
-    """`tracks`, as paths relative to the sheet's folder."""
+    """`tracks` relative to the sheet."""
     return [PurePosixPath(*t.relative_to(sheet.parent).parts) for t in tracks(sheet)]
 
 
 def missing_track(sheet: Path) -> str:
-    """Why the disc cannot be copied as it is, or "" when every track is there."""
+    """An error message if a listed file isn't there, or ""."""
     for track in tracks(sheet):
         if not track.is_file():
             return (f"{sheet.name} lists {track.relative_to(sheet.parent).as_posix()}, "
@@ -75,8 +67,7 @@ def missing_track(sheet: Path) -> str:
 
 
 def disc_size(path: Path) -> int:
-    """The bytes a row really stands for: the sheet and every track it lists
-    that is there."""
+    """Size of the file, plus its tracks if it's a sheet."""
     total = 0
     for part in (path, *tracks(path)):
         try:
@@ -87,8 +78,7 @@ def disc_size(path: Path) -> int:
 
 
 def _inside(name: str) -> PurePosixPath | None:
-    """`name` as a relative path that stays in the sheet's folder, whichever
-    slash the tool that wrote the sheet used."""
+    """`name` as a relative path below the sheet's folder, or None."""
     name = name.strip()
     if not name:
         return None

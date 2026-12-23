@@ -17,7 +17,7 @@ from aynthor.core.esde import (
 
 
 def test_card_root_resolves_to_the_roms_folder(roms_root: Path):
-    """Users select the card, not the ROMs folder inside it."""
+    """Many people choose the card and not the ROMs folder on it."""
     assert resolve_roms_root(roms_root.parent) == roms_root
 
 
@@ -59,19 +59,12 @@ def test_folder_lookup_has_no_empty_entries():
     assert all(folders for folders in ESDE_PLATFORM_FOLDERS.values())
 
 
-# ------------------------------------------ the folders ES-DE actually ships
-
 @pytest.mark.parametrize("folder, platform", [
-    # Arcade. Most cards use one of these rather than a core's name, and every
-    # one of them wants a zipped romset.
     ("arcade", "arcade"),
     ("neogeo", "arcade"),
     ("cps2", "arcade"),
     ("mame", "mame"),
     ("fbneo", "fbneo"),
-    # Disc systems chdman handles. Before these were listed, a .iso in
-    # ROMs/saturn fell through to the PS2 guess and picked up createdvd and
-    # hunk 2048, which exist for NetherSX2 and mean nothing to a Saturn core.
     ("saturn", "saturn"),
     ("saturnjp", "saturn"),
     ("segacd", "segacd"),
@@ -80,7 +73,6 @@ def test_folder_lookup_has_no_empty_entries():
     ("tg-cd", "pcenginecd"),
     ("neogeocd", "neogeocd"),
     ("3do", "3do"),
-    # Cartridge systems, plain data like SNES.
     ("mastersystem", "mastersystem"),
     ("gamegear", "gamegear"),
     ("sega32x", "sega32x"),
@@ -94,8 +86,7 @@ def test_the_folder_maps_to_the_platform_it_belongs_to(folder, platform):
 
 
 def test_every_folder_the_app_knows_is_a_real_esde_folder():
-    """Checked against ES-DE's own es_systems.xml. A folder that does not exist
-    upstream is dead weight that only shadows a name that does."""
+    """The names are from ES-DE's es_systems.xml."""
     real = {
         "psx", "ps2", "psp", "dreamcast", "gc", "wii", "n3ds", "switch", "nds",
         "wiiu", "n64", "snes", "sfc", "snesna", "gba", "gb", "gbc",
@@ -112,8 +103,6 @@ def test_every_folder_the_app_knows_is_a_real_esde_folder():
 
 
 def test_every_compressible_platform_has_a_preset():
-    """A folder that resolves to a platform with no preset is a file the app
-    recognises and then does nothing sensible with."""
     from aynthor.core.presets import PRESETS
 
     missing = sorted(p for p in COMPRESSIBLE_PLATFORMS if PRESETS.get(p) is None)
@@ -132,12 +121,7 @@ def test_the_platform_menu_lists_every_esde_folder():
 
 
 def test_the_platform_folder_nearest_the_file_wins():
-    """`platform_from_path` read the path left to right, so an ordinary
-    directory on the way down outranked the real platform folder:
-    `D:/Games/Steam/ROMs/ps2/Game.iso` came back as `steam`, which has no
-    preset, so the platform was dropped and the CHD was written back into the
-    Steam folder instead of onto the card. `C:/Users/PC/...` did the same to
-    anyone whose account folder is called PC."""
+    """`D:/Games/Steam/ROMs/ps2/Game.iso` is a PS2 game, not a Steam one."""
     from aynthor.core.esde import platform_from_path
 
     assert platform_from_path(Path("D:/Games/Steam/ROMs/ps2/Persona 4.iso")) == "ps2"
@@ -146,9 +130,7 @@ def test_the_platform_folder_nearest_the_file_wins():
 
 
 def test_search_dirs_does_not_list_one_folder_twice(tmp_path: Path, monkeypatch):
-    """It tries both the resolved root and the one it was given. Those can be
-    two spellings of the same directory, and the de-duplication compared the
-    spellings, so every title in the folder was found -- and queued -- twice."""
+    """The ROMs folder and the given folder can be the same one, spelled differently."""
     from aynthor.core.esde import search_dirs
 
     (tmp_path / "ROMs" / "psx").mkdir(parents=True)

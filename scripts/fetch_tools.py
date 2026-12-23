@@ -1,17 +1,8 @@
-"""Download every converter tool without opening the interface.
+"""Download all converter tools without opening the app.
 
-Why
-    Needed in three places where no window exists: a fresh checkout, a CI
-    build, and a machine where the app was installed but its Tools dialog
-    cannot reach the network.
-
-Usage
     python scripts/fetch_tools.py
 
-    Exits non-zero if anything failed, so CI notices.
-
-Used by
-    Developers, and .github/workflows/release.yml.
+Exits with 1 if one failed.
 """
 
 from __future__ import annotations
@@ -36,12 +27,6 @@ def main() -> int:
     labels = {spec.key: spec.label for spec in INSTALLABLE}
     for key, ready in status.items():
         print(f"  {'ok     ' if ready else 'missing'}  {labels[key]}")
-
-    unverified = manager.unverified()
-    if unverified:
-        print("\nInstalled without a checksum (upstream publishes none):")
-        for label in unverified:
-            print(f"  {label}")
 
     if errors:
         print("\nFailures")

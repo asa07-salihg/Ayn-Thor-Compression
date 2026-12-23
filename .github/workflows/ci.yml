@@ -6,8 +6,6 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A push that lands while an earlier run is still going cancels it: the older
-# result is about code nobody is looking at any more.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -21,15 +19,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install ruff mypy
-      - name: Lint
-        run: ruff check .
-      - name: Types
-        run: mypy || true   # advisory: PySide6's stubs contradict themselves often enough
+      # Exact versions, so a new release of either can't fail an old commit.
+      - run: pip install ruff==0.17.8 mypy==2.5.0
+      - run: ruff check .
+      - run: mypy
 
   test:
-    # The engine never imports Qt, which is the point of keeping core/ free of
-    # it: this runs with no display server and no PySide6 installed.
+    # Without PySide6, because core/ must not need it.
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -46,9 +42,6 @@ jobs:
       - run: pytest --cov=aynthor --cov-report=term-missing --ignore=tests/test_ui_smoke.py
 
   ui:
-    # Builds every window on the offscreen platform and checks it rendered.
-    # A settings page once shipped blank: the widgets were all correct and all
-    # invisible, and only rendering catches that.
     runs-on: ubuntu-latest
     env:
       QT_QPA_PLATFORM: offscreen
@@ -69,7 +62,6 @@ jobs:
       - run: pytest tests/test_ui_smoke.py -v
 
   build:
-    # Proves the PyInstaller spec still works before a tag depends on it.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7

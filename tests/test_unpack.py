@@ -1,4 +1,4 @@
-"""Listing and opening ZIP/7z archives that hold a ROM."""
+"""Finding and unpacking the ROM in an archive."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def test_cues_in_disc_subfolders_are_each_a_row(tmp_path: Path):
 
 
 def test_a_bin_only_set_is_not_treated_as_a_rom(tmp_path: Path):
-    """MAME romsets are full of .bin files. Those must stay archives."""
+    """That's what a MAME romset looks like."""
     members = list_members(_zip_with(tmp_path / "kof97.zip", {
         "kof97.bin": b"\0",
         "kof97.img": b"\0",
@@ -98,7 +98,7 @@ def test_a_nested_archive_is_ignored(tmp_path: Path):
 
 def test_a_member_that_escapes_the_folder_is_refused(tmp_path: Path):
     archive = _zip_with(tmp_path / "evil.zip", {"../evil.iso": b"no"})
-    with pytest.raises(UnpackError, match="escapes"):
+    with pytest.raises(UnpackError, match="isn't safe"):
         extract_all(archive, tmp_path / "into")
 
 
@@ -148,13 +148,12 @@ def test_a_7z_is_only_peeked_when_the_platform_does_not_want_one(tmp_path: Path)
 
 
 def test_a_rar_is_always_peeked(tmp_path: Path):
-    """RAR is never a destination format, so the ROM inside is the file."""
     assert should_peek(tmp_path / "Downloads" / "game.rar") is True
     assert should_peek(tmp_path / "ROMs" / "switch" / "game.rar") is True
 
 
 def test_path_for_finds_a_nested_member_when_the_folder_name_differs(tmp_path: Path):
-    """7-Zip can list one path and write another (encoding / sanitised names)."""
+    """7-Zip can list one path and write another."""
     from aynthor.core.unpack import ArchiveScratch
 
     archive = _zip_with(tmp_path / "game.zip", {
@@ -162,7 +161,6 @@ def test_path_for_finds_a_nested_member_when_the_folder_name_differs(tmp_path: P
     })
     scratch = ArchiveScratch(archive)
     try:
-        # Simulate extract landing under a different folder spelling.
         written = scratch.path_for("Folder (US)/game.nsp")
         alt_dir = scratch.root / "Folder _US_"
         alt_dir.mkdir()
@@ -175,7 +173,6 @@ def test_path_for_finds_a_nested_member_when_the_folder_name_differs(tmp_path: P
 
 
 def test_path_for_matches_when_underscores_replace_spaces(tmp_path: Path):
-    """Listing vs disk spelling: `Ys X_ Nordics….nsp` vs `Ys X Nordics….nsp`."""
     from aynthor.core.unpack import ArchiveScratch
 
     archive = _zip_with(tmp_path / "upd.zip", {
@@ -206,7 +203,6 @@ def test_path_for_still_errors_when_the_rom_is_missing(tmp_path: Path):
 
 
 def test_extract_member_to_writes_straight_to_the_destination(tmp_path: Path):
-    """Move must not leave a second .aynthor-unpack copy beside the game folder."""
     from aynthor.core.unpack import extract_member_to
 
     archive = _zip_with(tmp_path / "Game.zip", {"Game.nsp": b"nsp-bytes-here"})
@@ -225,7 +221,7 @@ def test_extract_member_to_writes_straight_to_the_destination(tmp_path: Path):
 
 
 def test_extract_member_to_handles_brackets_in_switch_names(tmp_path: Path):
-    """7-Zip treats [0100…] as a wildcard mask and would extract nothing."""
+    """7-Zip reads [0100...] as a pattern."""
     from aynthor.core.unpack import _safe_7z_mask, extract_member_to
 
     member = (
@@ -243,10 +239,6 @@ def test_extract_member_to_handles_brackets_in_switch_names(tmp_path: Path):
 
 
 def test_a_folder_scan_drops_track_files_beside_their_cue_sheet():
-    """`rom_members` has had this rule for archives since the start. Add folder
-    did not, so the standard PlayStation dump -- one `.cue` beside
-    `Game (Track 01..03).bin` -- came in as four rows, three of them running
-    `chdman createcd` on a raw track, and all four writing `Game.chd`."""
     from aynthor.core.unpack import rom_files
 
     psx = Path("/card/ROMs/psx")
@@ -260,8 +252,7 @@ def test_a_folder_scan_drops_track_files_beside_their_cue_sheet():
 
 
 def test_a_folder_with_no_cue_sheet_keeps_its_bin_files():
-    """`.bin` is also the Mega Drive cartridge extension, and a cartridge is a
-    ROM in its own right."""
+    """They're Mega Drive cartridges."""
     from aynthor.core.unpack import rom_files
 
     md = Path("/card/ROMs/megadrive")
@@ -278,9 +269,6 @@ def test_an_iso_beside_its_own_cue_sheet_is_still_dropped():
 
 
 def test_a_zip_with_two_members_of_one_name_extracts_the_right_one(tmp_path: Path):
-    """Members were matched on the basename, first hit wins, so asking for
-    `Disc 2/Game.iso` returned disc one. Both rows wrote disc one and the app
-    reported two successes."""
     from aynthor.core.unpack import extract_member_to
 
     archive = _zip_with(tmp_path / "ff7.zip", {
@@ -293,11 +281,7 @@ def test_a_zip_with_two_members_of_one_name_extracts_the_right_one(tmp_path: Pat
 
 
 def test_a_member_extracted_from_an_archive_is_stamped_with_now(tmp_path: Path):
-    """The zip reader and 7-Zip both restore the timestamp the archive
-    recorded, which can be years old. The runner proves an output belongs to
-    this run by its mtime before it will delete a source, so a Move out of an
-    archive silently never deleted the archive and said the output "was
-    already there"."""
+    """A source is only deleted if its output is newer than the start of the job."""
     import time
 
     from aynthor.core.unpack import extract_member_to

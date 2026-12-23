@@ -16,10 +16,8 @@ from aynthor.core.formats import (
 from aynthor.core.models import CompressionFormat, ConversionMode
 
 
-def test_every_format_except_unknown_is_in_the_catalogue():
-    catalogued = {info.format for info in FORMAT_CATALOG}
-    expected = set(CompressionFormat) - {CompressionFormat.UNKNOWN}
-    assert catalogued == expected
+def test_every_format_is_in_the_catalogue():
+    assert {info.format for info in FORMAT_CATALOG} == set(CompressionFormat)
 
 
 def test_no_format_appears_twice():
@@ -28,14 +26,12 @@ def test_no_format_appears_twice():
 
 
 def test_every_entry_explains_itself():
-    """`reason` is what the options panel shows; an empty one is a bug."""
     for info in FORMAT_CATALOG:
         assert info.reason, f"{info.label} has no reason"
         assert info.extensions, f"{info.label} claims no extensions"
 
 
 def test_every_entry_has_a_sentence_a_beginner_can_read():
-    """`plain` is the Becomes tooltip, read by people who have never heard of CHD."""
     for info in FORMAT_CATALOG:
         assert info.plain, f"{info.label} has no plain description"
         assert info.plain.endswith("."), info.plain
@@ -43,8 +39,7 @@ def test_every_entry_has_a_sentence_a_beginner_can_read():
 
 
 def test_decrypt_3ds_is_last_so_auto_detect_prefers_compression():
-    # A .cia is far more often headed for compression than for decryption, and
-    # detect_format returns the first entry that claims the extension.
+    # `detect_format` takes the first match, and most .cia files are for compressing.
     assert FORMAT_CATALOG[-1].format == CompressionFormat.DEC_3DS
     assert detect_format(Path("game.cia")).format == CompressionFormat.Z3DS
 
@@ -81,9 +76,7 @@ def test_known_extensions_covers_the_catalogue():
 
 
 def test_add_files_filter_puts_archives_first_so_windows_does_not_hide_them():
-    """The native picker truncates a long wildcard list from the end.
-    `.zip` was last alphabetically, so Add files showed 7z and an empty
-    folder of zips."""
+    """Windows cuts a long list of extensions at the end."""
     from aynthor.core.formats import file_dialog_filter
 
     text = file_dialog_filter()
@@ -108,7 +101,6 @@ def test_known_extensions_include_rar_wrappers():
         ("game.iso", CompressionFormat.CSO, "game.cso"),
         ("game.sfc", CompressionFormat.SEVEN_ZIP, "game.7z"),
         ("game.wud", CompressionFormat.WUA, "game.wua"),
-        # Z3DS keeps the original container's identity in the extension.
         ("game.cci", CompressionFormat.Z3DS, "game.zcci"),
         ("game.3ds", CompressionFormat.Z3DS, "game.zcci"),
         ("game.cia", CompressionFormat.Z3DS, "game.zcia"),
@@ -140,7 +132,6 @@ def test_open_output_names(source, target, expected):
 
 
 def test_nds_trim_writes_over_its_input():
-    """ndstrim edits in place; there is no second file to name."""
     source = Path("game.nds")
     assert suggest_output_path(source, CompressionFormat.NDS_TRIM) == source
 
@@ -168,10 +159,7 @@ def test_format_info_round_trip():
         assert format_info(info.format) is info
 
 
-# ------------------------------------------------------- direction on adding
-
 def test_a_file_already_in_the_target_format_is_queued_as_an_expand():
-    """A .chd queued as "compress to CHD" wrote its own input path."""
     from aynthor.core.formats import natural_mode
     from aynthor.core.models import CompressionFormat, ConversionMode
 
@@ -198,14 +186,13 @@ def test_every_compressed_container_expands_on_the_way_in(name, fmt):
 
 
 @pytest.mark.parametrize("name, fmt", [
-    # A cartridge archive is the form RetroArch reads, and a folder of MAME
-    # romsets is meant to stay zipped: expanding these on sight would be wrong.
+    # RetroArch and MAME read these as they are.
     ("Chrono Trigger.7z", CompressionFormat.SEVEN_ZIP),
     ("sf2.zip", CompressionFormat.SEVEN_ZIP),
-    # Nothing in the name says whether a cart has been trimmed or decrypted.
+    # The name doesn't say if it has been trimmed or decrypted.
     ("game.nds", CompressionFormat.NDS_TRIM),
     ("game.cci", CompressionFormat.DEC_3DS),
-    # Nothing reverses a WUA.
+    # This can't be reversed.
     ("game.wua", CompressionFormat.WUA),
 ])
 def test_the_formats_that_must_not_auto_expand_do_not(name, fmt):
@@ -216,48 +203,40 @@ def test_the_formats_that_must_not_auto_expand_do_not(name, fmt):
 
 
 def test_reverse_on_only_names_extensions_the_format_already_claims():
-    """Otherwise a file could auto-expand into a format that will not take it."""
     from aynthor.core.formats import FORMAT_CATALOG
 
     for info in FORMAT_CATALOG:
         assert set(info.reverse_on) <= set(info.extensions), info.label
 
 
-def test_a_format_that_auto_expands_has_a_direction_to_expand_into():
-    from aynthor.core.formats import FORMAT_CATALOG
-    from aynthor.core.models import ConversionMode
-    from aynthor.core.modes import FORMAT_MODES
+def test_a_format_that_opens_files_has_a_word_for_it():
+    from aynthor.core.formats import FORMAT_CATALOG, format_info
 
     for info in FORMAT_CATALOG:
-        if not info.reverse_on:
-            continue
-        modes = {m.mode for m in FORMAT_MODES[info.format]}
-        assert ConversionMode.DECOMPRESS in modes, info.label
+        assert info.reverse or not info.reverse_on, info.label
+    assert format_info(CompressionFormat.SEVEN_ZIP).reverse == "Unzip"
+    assert format_info(CompressionFormat.CHD).reverse == "Decompress"
 
 
-def test_each_format_names_its_reverse_after_what_it_actually_does():
-    """One verb does not cover unzipping an archive and decompressing a CHD."""
-    from aynthor.core.modes import FORMAT_MODES
+def test_only_a_finished_file_can_be_reversed():
+    from aynthor.core.formats import can_reverse
 
-    verbs = {
-        fmt: [m.description for m in modes if m.mode is ConversionMode.DECOMPRESS]
-        for fmt, modes in FORMAT_MODES.items()
-    }
-    assert verbs[CompressionFormat.SEVEN_ZIP] == ["Unzip"]
-    assert verbs[CompressionFormat.CHD] == ["Decompress"]
-    assert verbs[CompressionFormat.NSZ] == ["Decompress"]
-    # And nothing is still called "Open", which said nothing.
-    for fmt, modes in FORMAT_MODES.items():
-        for info in modes:
-            assert info.description != "Open", fmt
+    assert can_reverse(Path("Game.chd"), CompressionFormat.CHD)
+    assert can_reverse(Path("Game.zip"), CompressionFormat.SEVEN_ZIP)
+    assert not can_reverse(Path("Game.iso"), CompressionFormat.CHD)
+    assert not can_reverse(Path("Game.sfc"), CompressionFormat.SEVEN_ZIP)
+    assert not can_reverse(Path("Game.wua"), CompressionFormat.WUA)
 
 
-# ------------------------------------------- the options decide the container
+def test_every_format_is_described():
+    from aynthor.core.formats import format_info
+
+    for fmt in CompressionFormat:
+        assert format_info(fmt).plain
+
 
 def test_the_arcade_preset_writes_a_zip_that_is_named_zip():
-    """7-Zip was told -tzip while the file was named .7z. FBNeo and MAME look
-    for game.zip, so the romset they wanted was there under a name they never
-    open."""
+    """FBNeo and MAME only look for game.zip."""
     from aynthor.core.presets import PRESETS
 
     arcade = PRESETS.get("fbneo")
@@ -284,7 +263,6 @@ def test_seven_zip_keeps_7z_when_nothing_says_otherwise():
     ("dax", ".dax"),
 ])
 def test_maxcso_names_the_container_it_was_asked_for(cso_format, expected):
-    """--format=zso with a .cso name is a ZSO file lying about what it is."""
     out = suggest_output_path(Path("game.iso"), CompressionFormat.CSO,
                               options={"cso_format": cso_format})
     assert out.suffix == expected

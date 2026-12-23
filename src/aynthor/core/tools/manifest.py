@@ -1,24 +1,7 @@
-"""Every external tool the app can fetch: where from, and what it must hash to.
+"""The tools the app can install, each with a fixed version and SHA-256.
 
-This app downloads executables from the internet and runs them. Before this
-manifest existed it fetched whatever a URL returned and wrote it straight
-into `tools/`, which means a hijacked release asset, a compromised mirror
-or a captive-portal HTML page would all have been installed without a
-complaint. Every file therefore carries a SHA-256 taken from the exact
-pinned release, and `manager` refuses to install a file that does not match.
-
-Two consequences worth knowing about:
-
-* Versions are pinned. Upgrading a tool is a deliberate edit here, with a
-  new checksum, not something that happens silently on a user's machine.
-* One entry has no checksum. Dolphin publishes its Windows builds only from
-  its own server, with no signature or published digest, so there is
-  nothing to pin against. `manager` installs it with a warning, and the
-  Tools dialog offers to copy DolphinTool.exe out of an existing Dolphin
-  install instead. See THIRD-PARTY-NOTICES.md.
-
-Each entry's `homepage` is the upstream project. Checksums were taken from
-the pinned artifacts; THIRD-PARTY-NOTICES.md records how to re-derive them.
+DolphinTool is the exception. Dolphin publishes no checksums for its Windows builds.
+THIRD-PARTY-NOTICES.md says how to check the others yourself.
 """
 
 from __future__ import annotations
@@ -28,14 +11,12 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class ToolFile:
-    """One file that ends up in `tools/`."""
+    """One file in `tools/`."""
 
     name: str
-    # Path inside the archive, matched against the end of each entry's path.
-    # None means the download *is* the file.
+    # Where the file is in the archive. None if the download is the file.
     member: str | None = None
-    # None means upstream offers nothing stable to pin against; see the module
-    # docstring. Anything else is a lowercase hex SHA-256 of the final file.
+    # None if the project publishes nothing to check against.
     sha256: str | None = None
     optional: bool = False
 
@@ -51,9 +32,8 @@ class ToolSpec:
     files: tuple[ToolFile, ...]
     url: str | None = None
     pip_package: str | None = None
-    # zip and 7z archives are unpacked; exe means the download is the tool.
+    # exe, zip or 7z.
     archive: str = "exe"
-    # 7z archives need the 7zr bootstrap, which is fetched first.
     needs_7zr: bool = False
     manual_hint: str = ""
     formats: tuple[str, ...] = field(default_factory=tuple)
@@ -62,8 +42,7 @@ class ToolSpec:
         return tuple(f.name for f in self.files if not f.optional)
 
 
-# The bootstrap. 7zr is a standalone extractor with no dependencies, which is
-# the only way to unpack the .7z archives the other tools ship in.
+# Unpacks the .7z downloads. It's a single exe without dependencies.
 BOOTSTRAP_KEY = "7zr"
 
 
@@ -108,8 +87,6 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         url="https://dl.dolphin-emu.org/releases/2506a/dolphin-2506a-x64.7z",
         archive="7z",
         needs_7zr=True,
-        # Dolphin publishes no checksums for these builds and hosts them
-        # outside any signed distribution channel, so there is nothing to pin.
         files=(ToolFile("DolphinTool.exe", member="DolphinTool.exe", sha256=None),),
         manual_hint=(
             "Dolphin builds are unsigned and unpublished as checksums. If you already "
@@ -144,9 +121,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         url="https://github.com/ip7z/7zip/releases/download/26.06/7z2606-extra.7z",
         archive="7z",
         needs_7zr=True,
-        # The extras archive ships x86 at the root with x64/ and arm64/ beside
-        # it. The member paths are explicit because picking "the first 7za.exe
-        # found" installed the 32-bit build on 64-bit machines.
+        # The archive has three files named 7za.exe. This is the 64-bit one.
         files=(
             ToolFile("7za.exe", member="x64/7za.exe",
                      sha256="dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa"),
@@ -193,8 +168,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         homepage="https://github.com/xxmichibxx/Batch-CIA-3DS-Decryptor-Redux",
         license="MIT",
         version="1.0.6.3",
-        # Pinned to a tag, not to refs/heads/main: a branch archive changes
-        # whenever the branch moves, so its contents could never be verified.
+        # A tag, because a branch archive changes.
         url=("https://github.com/xxmichibxx/Batch-CIA-3DS-Decryptor-Redux/archive/"
              "refs/tags/v1.0.6.3.zip"),
         archive="zip",
@@ -242,8 +216,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         license="MIT",
         version=">=5.0.0",
         pip_package="nsz",
-        # A pip install is verified by pip against PyPI, so there is nothing
-        # for this manifest to hash.
+        # pip checks this one.
         files=(),
         formats=("NSZ",),
     ),
@@ -251,5 +224,4 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
 
 SPECS_BY_KEY = {spec.key: spec for spec in TOOL_SPECS}
 
-# Every tool except the bootstrap, which is an implementation detail.
 INSTALLABLE = tuple(spec for spec in TOOL_SPECS if spec.key != BOOTSTRAP_KEY)

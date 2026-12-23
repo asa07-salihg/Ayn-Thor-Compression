@@ -1,4 +1,4 @@
-"""What would stop a batch, found before Start runs anything."""
+"""Problems found before a run starts."""
 
 from __future__ import annotations
 
@@ -46,7 +46,6 @@ def test_moving_a_file_needs_no_program():
 
 
 def test_a_file_already_in_its_container_is_only_copied():
-    """The runner places it instead of converting, so chdman is not needed."""
     queue = [(1, _row("snes/Game.7z", CompressionFormat.SEVEN_ZIP,
                       output="snes/Game.7z/Game.7z", platform="snes"))]
     assert missing_programs(queue, _nothing_installed) == {}
@@ -90,8 +89,7 @@ def test_switch_rows_without_keys_are_flagged(tmp_path):
 
 
 def test_a_chosen_keys_file_that_is_gone_is_not_rescued_by_a_search(tmp_path):
-    """The NSZ converter does not fall back to searching once a path is set,
-    so the check must not promise that it will."""
+    """The converter doesn't search either if a path is set."""
     compress = _row("game.nsp", CompressionFormat.NSZ, output="game.nsz", platform="switch",
                     keys_path=str(tmp_path / "moved.keys"))
     found = tmp_path / "prod.keys"

@@ -1,35 +1,22 @@
-"""Decrypt 3DS carts and CIAs, via the Batch CIA 3DS Decryptor Redux tools.
-
-A cart dumped from a console is encrypted. Emulators decrypt on the fly, so
-the encryption is invisible until you try to compress the file -- and
-encrypted bytes do not compress, so ZCCI on an encrypted ROM saves nothing.
-This step therefore has to run first, and it is exposed as its own format
-in the sidebar rather than hidden inside the ZCCI path, because the
-decrypted file is useful on its own.
-
-https://github.com/xxmichibxx/Batch-CIA-3DS-Decryptor-Redux
-NCCH and NCSD layout: https://www.3dbrew.org/wiki/NCSD
-"""
+"""Decrypt 3DS games, because encrypted data doesn't compress."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from aynthor.core.converters.base import BaseConverter, missing_tool
 from aynthor.core.ctr import decrypt
 from aynthor.core.models import CompressionFormat, ConversionJob
 from aynthor.core.system import tools_dir
 
-# .3ds and .cci are the same NCSD container under two names.
+# The same container under two names.
 _CART_EXTENSIONS = {".3ds", ".cci"}
 
 
 class Decrypt3dsConverter(BaseConverter):
     format = CompressionFormat.DEC_3DS
 
-    def convert(self, job: ConversionJob) -> tuple[bool, str]:
-        error = self.validate(job)
-        if error:
-            return False, error
-
+    def run(self, _tool: Path, job: ConversionJob) -> tuple[bool, str]:
         missing = decrypt.missing_tools()
         if missing:
             return False, missing_tool(f"The 3DS Decryptor ({', '.join(missing)})", tools_dir())
@@ -48,4 +35,4 @@ class Decrypt3dsConverter(BaseConverter):
             return False, str(exc)
 
         job.output_path = output
-        return True, f"Decrypted -> {output.name}"
+        return True, f"Decrypted as {output.name}."

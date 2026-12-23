@@ -1,12 +1,4 @@
-"""Run the queue on a worker thread and report back to the window.
-
-The work itself is `core.batch`. This only gives it a thread of its own, so a
-conversion that takes an hour does not freeze the window, and turns its
-callbacks into Qt signals, which Qt delivers on the window's thread.
-
-A device is opened on this thread and used only from it: COM objects belong to
-the thread that made them.
-"""
+"""Runs `core.batch` on its own thread and passes on what happens as signals."""
 
 from __future__ import annotations
 

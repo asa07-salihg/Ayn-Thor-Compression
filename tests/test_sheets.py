@@ -1,4 +1,4 @@
-"""Cue sheets and GDI files, and the tracks that have to travel with them."""
+"""Cue sheets, GDI files and their tracks."""
 
 from __future__ import annotations
 

@@ -1,11 +1,4 @@
-"""Reading 3DS encryption flags out of a header.
-
-This one exists because of a real bug: the flags were read at 0x288 instead of
-0x188, one full signature length too far into the header. The wrong bytes
-happened to answer correctly for an encrypted ROM, so nothing looked broken,
-but a properly decrypted ROM was also reported as encrypted and could not be
-compressed at all. Both directions are asserted here.
-"""
+"""Reading the encryption flags of 3DS files."""
 
 from __future__ import annotations
 
@@ -48,7 +41,7 @@ def test_seed_crypto_flag(tmp_path: Path):
 
 
 def test_unknown_container_reports_none_rather_than_guessing(tmp_path: Path):
-    """A CIA needs the ticket chain walked, so it must not be guessed at."""
+    """For a CIA it depends on the ticket."""
     rom = tmp_path / "game.cia"
     rom.write_bytes(b"\x20\x20\x00\x00" + b"\0" * 0x400)
     assert ncch.is_encrypted(rom) is None
@@ -64,12 +57,7 @@ def test_missing_file_reports_none(tmp_path: Path):
     assert ncch.is_encrypted(tmp_path / "nothing.cci") is None
 
 
-# ------------------------------------------------- keys are staged, not kept
-
 def test_the_keys_copy_does_not_outlive_the_conversion(tmp_path):
-    """The keys are the most sensitive file this app touches. A second copy
-    used to be left in the app's data folder, where nothing removed it and the
-    user had no reason to look."""
     from aynthor.core.nsz_runner import staged_keys
 
     keys = tmp_path / "prod.keys"
@@ -95,7 +83,6 @@ def test_the_keys_copy_is_removed_even_when_the_run_fails(tmp_path):
 
 
 def test_a_keys_file_the_user_pointed_at_directly_is_never_deleted(tmp_path):
-    """Deleting it would destroy the user's own keys."""
     from aynthor.core.nsz_runner import staged_keys
 
     workdir = tmp_path / "work"

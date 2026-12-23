@@ -1,21 +1,8 @@
-"""Read the encryption state of a 3DS ROM straight from its header.
+"""Tell from the header whether a 3DS ROM is encrypted.
 
-Compressing a still-encrypted ROM is pointless: encrypted data does not
-compress, and the result is a file the same size as the original that no
-longer opens in anything. rom-converto refuses such a ROM, but the
-z3ds_compressor fallback does not, so the app has to know for itself.
-Reading the header takes a single 512-byte read, which means the answer is
-available the moment a file enters the queue rather than several minutes
-into a run.
+This reads .cci, .3ds and .cxi. For a .cia the answer is unknown.
 
-Only NCSD (.cci / .3ds) and bare NCCH (.cxi) are inspected. A CIA needs the
-ticket and TMD chain walked to reach the same flags, so it reports
-"unknown" and the tools decide.
-
-NCCH header, flags byte 7 at offset 0x188:
-https://www.3dbrew.org/wiki/NCCH#NCCH_Header
-NCSD partition table at 0x120:
-https://www.3dbrew.org/wiki/NCSD
+https://www.3dbrew.org/wiki/NCCH#NCCH_Header https://www.3dbrew.org/wiki/NCSD
 """
 
 from __future__ import annotations
@@ -30,21 +17,17 @@ _MEDIA_UNIT = 0x200
 _READ_LEN = 0x200
 _PARTITION_TABLE = 0x120
 
-# Offsets inside the 0x200-byte NCCH header, which begins with a 0x100-byte
-# RSA signature: the magic sits at 0x100 and the flags at 0x188, both counted
-# from the start of the header, not from the magic.
+# Offsets from the start of the NCCH header, which begins with a signature.
 _MAGIC_OFFSET = 0x100
 _FLAGS_OFFSET = 0x188
 
-# NCCH flags[7]
+# Bit in flags[7].
 _NO_CRYPTO = 0x04
 _FIXED_KEY = 0x01
 _SEED_CRYPTO = 0x20
 
 
 class NcchInfo:
-    """Encryption state of the first (main) NCCH partition."""
-
     __slots__ = ("container", "encrypted", "fixed_key", "seed_crypto")
 
     def __init__(
@@ -70,7 +53,7 @@ UNKNOWN = NcchInfo(None)
 
 
 def read_info(path: Path) -> NcchInfo:
-    """Inspect a ROM. ``encrypted`` is None when the format is not understood."""
+    """`encrypted` is None when the file can't be read as NCCH."""
     try:
         with path.open("rb") as handle:
             head = handle.read(_READ_LEN)
@@ -83,7 +66,7 @@ def read_info(path: Path) -> NcchInfo:
             if magic != NCSD_MAGIC:
                 return UNKNOWN
 
-            # NCSD: jump to the first partition and read its NCCH header.
+            # An NCSD holds several NCCH partitions. The first is the game.
             offset, length = struct.unpack_from("<II", head, _PARTITION_TABLE)
             if not offset or not length:
                 return UNKNOWN
@@ -112,5 +95,5 @@ def _from_ncch(header: bytes, container: str) -> NcchInfo:
 
 
 def is_encrypted(path: Path) -> bool | None:
-    """True / False, or None when the container could not be read."""
+    """True, False, or None if it isn't known."""
     return read_info(path).encrypted

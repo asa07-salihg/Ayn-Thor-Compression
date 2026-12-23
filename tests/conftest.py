@@ -1,9 +1,4 @@
-"""Shared fixtures.
-
-The suite deliberately never imports anything from `aynthor.ui`: the point of
-keeping `core` free of Qt is that its behaviour can be tested without a display
-server, and a stray import here would quietly undo that.
-"""
+"""Shared fixtures. Nothing here may import Qt, because most CI jobs run without PySide6."""
 
 from __future__ import annotations
 
@@ -24,9 +19,8 @@ NO_CRYPTO_BIT = 0x04
 
 
 def ncch_header(*, encrypted: bool, seed_crypto: bool = False) -> bytes:
-    """A 0x200-byte NCCH header with the crypto flags set as asked.
-
-    Everything before 0x100 is the RSA signature, which nothing here reads.
+    """A 0x200-byte NCCH header with these crypto flags. The signature before 0x100 is left
+    empty.
     """
     header = bytearray(NCCH_HEADER_SIZE)
     header[NCCH_MAGIC_OFFSET:NCCH_MAGIC_OFFSET + 4] = b"NCCH"
@@ -55,13 +49,7 @@ def write_ncsd(path: Path, *, encrypted: bool) -> Path:
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Exit with the test result before Qt shuts down.
-
-    The UI file sets AYNTHOR_QT_TESTS. After pytest prints the summary, Linux
-    segfaults while the interpreter frees those windows. The pass or fail is
-    already decided here. This file does not import Qt: the other CI jobs
-    run with PySide6 not installed.
-    """
+    """Exit with the test result before Qt shuts down, which crashes on Linux."""
     if os.environ.get("AYNTHOR_QT_TESTS") != "1":
         return
 
@@ -79,7 +67,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 @pytest.fixture()
 def roms_root(tmp_path: Path) -> Path:
-    """A small ES-DE style card: ROMs/<platform>/<game files>."""
+    """A small card with ROMs/<platform>/<game files>."""
     root = tmp_path / "SDCARD" / "ROMs"
     layout = {
         "psx": ["Chrono Cross (USA) (Disc 1).cue", "Chrono Cross (USA) (Disc 1).bin"],

@@ -1,14 +1,6 @@
-"""Why a row failed, and the one thing to do about it.
+"""Why a row failed, and a button that may fix it.
 
-A red "Failed" with the converter's own words in a tooltip told a
-first-time user nothing they could act on. Clicking it now opens this:
-the plain explanation from `core.explain`, a button for the fix when
-there is one, and the original text behind "Show technical details" for
-anyone reporting a bug.
-
-The dialog only records which fix was chosen. Carrying it out (opening
-Tools, choosing keys) needs the main window's settings and tools, so the
-main window does it after the dialog closes.
+The main window carries out the fix after this has closed.
 """
 
 from __future__ import annotations
@@ -21,12 +13,12 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
 
 from aynthor.core.explain import Explanation, Fix
-from aynthor.ui import icons
 
 _FIX_LABELS = {
     Fix.OPEN_TOOLS: "Open Tools",
@@ -56,7 +48,8 @@ class FailureDialog(QDialog):
         top = QHBoxLayout()
         top.setSpacing(12)
         badge = QLabel()
-        badge.setPixmap(icons.pixmap("alert", "error", 32, self.devicePixelRatioF()))
+        badge.setPixmap(self.style().standardIcon(
+            QStyle.StandardPixmap.SP_MessageBoxWarning).pixmap(32, 32))
         badge.setAlignment(Qt.AlignmentFlag.AlignTop)
         top.addWidget(badge)
         self.summary = QLabel(explanation.summary)

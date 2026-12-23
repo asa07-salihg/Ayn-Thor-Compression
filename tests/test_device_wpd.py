@@ -1,9 +1,4 @@
-"""Talking to a handheld over Windows Portable Devices, against a fake one.
-
-`fake_wpd` builds real function tables, so these run the client's actual
-ctypes calls. After every test the fake checks that each string it handed
-out was freed and each object it created was released.
-"""
+"""Talking to a fake handheld through Windows Portable Devices."""
 
 from __future__ import annotations
 
@@ -81,8 +76,7 @@ def test_paths_resolve_case_insensitively(server, thor):
 
 
 def test_upload_creates_the_folders_and_arrives_whole(server, thor, tmp_path: Path):
-    """2.5 MB goes across in more than one piece, the folders it needs are
-    made on the way, and the size the device reports afterwards matches."""
+    """2.5 MB takes more than one write."""
     local = tmp_path / "Spyro.chd"
     payload = bytes(range(256)) * (10 * 1024)
     local.write_bytes(payload)
@@ -98,10 +92,7 @@ def test_upload_creates_the_folders_and_arrives_whole(server, thor, tmp_path: Pa
 
 
 def test_sizes_past_4_gb_cross_the_call_intact(server):
-    """A Switch dump is often bigger than 4 GB, and the size is declared to
-    the device before the bytes are sent. It has to go across as 64 bits; a
-    32-bit slip would declare 1 GB for a 5 GB file and the device would
-    refuse the rest."""
+    """Many Switch games are bigger than 4 GB."""
     from aynthor.core.device import wpd
 
     five_gb = 5 * GB + 123
@@ -111,8 +102,7 @@ def test_sizes_past_4_gb_cross_the_call_intact(server):
 
 
 def test_the_declared_size_is_what_arrives(server, thor, tmp_path):
-    """The fake refuses a commit whose bytes differ from the size declared
-    up front, the way a device does."""
+    """Like a real device, the fake refuses a file with another size."""
     local = tmp_path / "big.nsz"
     local.write_bytes(b"z" * 3000)
     target = DeviceTarget(thor.device_id, "AYN Thor", "disk", "ROMs")
@@ -134,8 +124,6 @@ def test_a_stopped_send_leaves_nothing_on_the_device(server, thor, tmp_path):
 
 
 def test_the_size_check_reads_what_the_device_stored(server, thor, tmp_path):
-    """A short file on the device must not look complete just because the
-    copy on this PC is the right length."""
     from aynthor.core.device.fs import Entry
 
     local = tmp_path / "Game.chd"
@@ -180,8 +168,7 @@ def test_a_missing_device_says_so(server):
 
 
 def test_a_new_usb_port_still_finds_the_device_by_name(server, thor):
-    """The id Windows gives a device changes with the port it is plugged
-    into. The name is the fallback, as long as only one device has it."""
+    """Windows gives the device another id on another port."""
     target = DeviceTarget(r"\\?\usb#old-port", "AYN Thor", "disk", "ROMs")
     with open_target(target, server) as fs:
         assert fs.stat(PurePosixPath("psx")) is not None
